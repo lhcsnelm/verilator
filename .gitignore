@@ -52,3 +52,6 @@ xrun.history
 
 # Normal CMake build directory
 /build
+
+# NPU UVM solver-stress workspace (local only)
+/npu_uvm/
