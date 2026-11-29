@@ -308,6 +308,9 @@ class VlRandomizer VL_NOT_FINAL {
     // Assert the maximal compatible soft-constraint set onto the open session; true if the
     // assertions as left are known satisfiable
     bool relaxSoftConstraints(VlSolverSession& sess);
+    // Solve in process, without the solver, where the constraints allow; true if solved
+    bool nextNative(VlRNG& rngr);
+    bool checkNative(VlSolverSession& sess);
     // Indices of the "__Va<N>" literals named by (get-unsat-assumptions).
     std::vector<int> readUnsatAssumptions(VlSolverSession& sess);
     void reportUnsatSetup(VlSolverSession& sess, const std::vector<std::string>& uniqueExprs);

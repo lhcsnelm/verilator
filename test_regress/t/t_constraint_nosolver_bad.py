@@ -7,9 +7,14 @@
 # SPDX-FileCopyrightText: 2024 Wilson Snyder
 # SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
+import os
+
 import vltest_bootstrap
 
 test.scenarios('vlt')
+
+# The solver conversation is tested, so randomize() is not solved in process
+os.environ['VERILATOR_SOLVER_NATIVE'] = '0'
 test.top_filename = "t/t_constraint.v"
 
 test.compile()

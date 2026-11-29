@@ -12,6 +12,9 @@ import os
 import vltest_bootstrap
 
 test.scenarios('vlt')
+
+# The solver conversation is tested, so randomize() is not solved in process
+os.environ['VERILATOR_SOLVER_NATIVE'] = '0'
 test.top_filename = "t/t_randomize_solver_fault.v"
 
 if not test.have_solver:
