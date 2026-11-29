@@ -28,12 +28,12 @@
 #include <cctype>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <iostream>
+#include <queue>
 #include <sstream>
 #include <streambuf>
-#include <functional>
-#include <queue>
 #include <tuple>
 
 // Diversity (scalar rand vars): tie each free bit to a random target via a
@@ -583,9 +583,43 @@ static bool solverSamples() {
 namespace {
 
 enum class VlNativeOp : uint8_t {
-    CONST, VAR, NOT, AND, OR, XOR, IMPLIES, ITE, EQ, DISTINCT, BVNOT, BVNEG, BVADD, BVSUB,
-    BVMUL, BVUDIV, BVUREM, BVAND, BVOR, BVXOR, BVXNOR, BVSHL, BVLSHR, BVASHR, ULT, ULE, UGT,
-    UGE, SLT, SLE, SGT, SGE, CONCAT, EXTRACT, ZEXT, SEXT, REPEAT
+    CONST,
+    VAR,
+    NOT,
+    AND,
+    OR,
+    XOR,
+    IMPLIES,
+    ITE,
+    EQ,
+    DISTINCT,
+    BVNOT,
+    BVNEG,
+    BVADD,
+    BVSUB,
+    BVMUL,
+    BVUDIV,
+    BVUREM,
+    BVAND,
+    BVOR,
+    BVXOR,
+    BVXNOR,
+    BVSHL,
+    BVLSHR,
+    BVASHR,
+    ULT,
+    ULE,
+    UGT,
+    UGE,
+    SLT,
+    SLE,
+    SGT,
+    SGE,
+    CONCAT,
+    EXTRACT,
+    ZEXT,
+    SEXT,
+    REPEAT
 };
 
 struct VlNativeNode final {
@@ -595,9 +629,7 @@ struct VlNativeNode final {
     uint64_t m_value;  // Constant value, variable index, or extract low bit / repeat count
 };
 
-static uint64_t vlNativeMask(int width) {
-    return width >= 64 ? ~0ULL : ((1ULL << width) - 1);
-}
+static uint64_t vlNativeMask(int width) { return width >= 64 ? ~0ULL : ((1ULL << width) - 1); }
 static int64_t vlNativeSigned(uint64_t value, int width) {
     if (width >= 64) return static_cast<int64_t>(value);
     const uint64_t sign = 1ULL << (width - 1);
@@ -934,8 +966,8 @@ public:
             const uint64_t a = node.m_args[0] >= 0 ? values[node.m_args[0]] : 0;
             const uint64_t b = node.m_args[1] >= 0 ? values[node.m_args[1]] : 0;
             const uint64_t c = node.m_args[2] >= 0 ? values[node.m_args[2]] : 0;
-            values[n] = evalNode(n, a, b, c,
-                                 node.m_op == VlNativeOp::VAR ? varValues[node.m_value] : 0);
+            values[n]
+                = evalNode(n, a, b, c, node.m_op == VlNativeOp::VAR ? varValues[node.m_value] : 0);
         }
     }
 
@@ -1112,13 +1144,20 @@ public:
     static bool rangeOf(VlNativeOp cmp, uint64_t c, uint64_t& lo, uint64_t& hi) {
         switch (cmp) {
         case VlNativeOp::EQ: lo = hi = c; return true;
-        case VlNativeOp::ULT: case VlNativeOp::SLT: if (!c) return false; hi = c - 1; return true;
-        case VlNativeOp::ULE: case VlNativeOp::SLE: hi = c; return true;
-        case VlNativeOp::UGT: case VlNativeOp::SGT:
+        case VlNativeOp::ULT:
+        case VlNativeOp::SLT:
+            if (!c) return false;
+            hi = c - 1;
+            return true;
+        case VlNativeOp::ULE:
+        case VlNativeOp::SLE: hi = c; return true;
+        case VlNativeOp::UGT:
+        case VlNativeOp::SGT:
             if (c == hi) return false;
             lo = c + 1;
             return true;
-        case VlNativeOp::UGE: case VlNativeOp::SGE: lo = c; return true;
+        case VlNativeOp::UGE:
+        case VlNativeOp::SGE: lo = c; return true;
         default: return true;
         }
     }
@@ -1198,9 +1237,7 @@ class VlNativeBounds final {
     std::vector<std::pair<uint64_t, uint64_t>> m_known;  // Per variable, bits fixed, values
 
     static bool isEmpty(const Interval& iv) { return iv.first > iv.second; }
-    static bool isOne(const Interval& iv, uint64_t v) {
-        return iv.first == v && iv.second == v;
-    }
+    static bool isOne(const Interval& iv, uint64_t v) { return iv.first == v && iv.second == v; }
     static Interval meet(const Interval& a, const Interval& b) {
         return {std::max(a.first, b.first), std::min(a.second, b.second)};
     }
@@ -1248,9 +1285,14 @@ class VlNativeBounds final {
             if (node.m_op == VlNativeOp::EQ) return apart ? Interval{0, 0} : Interval{0, 1};
             return apart ? Interval{1, 1} : Interval{0, 1};
         }
-        case VlNativeOp::ULT: case VlNativeOp::ULE: case VlNativeOp::UGT: case VlNativeOp::UGE:
-            return compare(node.m_op, a, b);
-        case VlNativeOp::SLT: case VlNativeOp::SLE: case VlNativeOp::SGT: case VlNativeOp::SGE: {
+        case VlNativeOp::ULT:
+        case VlNativeOp::ULE:
+        case VlNativeOp::UGT:
+        case VlNativeOp::UGE: return compare(node.m_op, a, b);
+        case VlNativeOp::SLT:
+        case VlNativeOp::SLE:
+        case VlNativeOp::SGT:
+        case VlNativeOp::SGE: {
             Interval ba, bb;
             if (!biased(a, aw, ba) || !biased(b, aw, bb)) return {0, 1};
             const int off = static_cast<int>(VlNativeOp::SLT) - static_cast<int>(VlNativeOp::ULT);
@@ -1400,14 +1442,20 @@ class VlNativeBounds final {
             }
             return true;
         }
-        case VlNativeOp::ULT: case VlNativeOp::ULE: case VlNativeOp::UGT: case VlNativeOp::UGE: {
+        case VlNativeOp::ULT:
+        case VlNativeOp::ULE:
+        case VlNativeOp::UGT:
+        case VlNativeOp::UGE: {
             if (t.first != t.second) return true;
             Interval a = m_target[an];
             Interval b = m_target[bn];
             narrowCompare(t.first ? node.m_op : negate(node.m_op), a, b);
             return narrow(an, a) && narrow(bn, b);
         }
-        case VlNativeOp::SLT: case VlNativeOp::SLE: case VlNativeOp::SGT: case VlNativeOp::SGE: {
+        case VlNativeOp::SLT:
+        case VlNativeOp::SLE:
+        case VlNativeOp::SGT:
+        case VlNativeOp::SGE: {
             if (t.first != t.second) return true;
             const int aw = m_prog.m_nodes[an].m_width;
             Interval a, b;
@@ -1459,9 +1507,9 @@ class VlNativeBounds final {
                 return true;
             }
             if (t.first > (mask >> k.first)) return false;
-            const uint64_t hi
-                = t.second > (mask >> k.first) ? mask
-                                               : (t.second << k.first) | vlNativeMask(k.first);
+            const uint64_t hi = t.second > (mask >> k.first)
+                                    ? mask
+                                    : (t.second << k.first) | vlNativeMask(k.first);
             return narrow(an, {t.first << k.first, hi});
         }
         case VlNativeOp::ZEXT: {
@@ -1652,10 +1700,9 @@ static uint64_t vlNativePick(VlRNG& rngr, const VlNativeIntervals& intervals) {
     return intervals.back().second;
 }
 static bool vlNativeContains(const VlNativeIntervals& intervals, uint64_t x) {
-    return std::any_of(intervals.begin(), intervals.end(),
-                       [x](const std::pair<uint64_t, uint64_t>& iv) {
-                           return iv.first <= x && x <= iv.second;
-                       });
+    return std::any_of(
+        intervals.begin(), intervals.end(),
+        [x](const std::pair<uint64_t, uint64_t>& iv) { return iv.first <= x && x <= iv.second; });
 }
 static uint64_t vlNativeCount(const VlNativeIntervals& intervals) {
     uint64_t total = 0;  // Saturating
@@ -1690,7 +1737,6 @@ static bool nativeDisabled() {
 }
 
 static uint64_t readVarValueU64(const void* datap, int width);
-
 
 static void writeVarValueU64(void* datap, int width, uint64_t value) {
     if (width <= VL_BYTESIZE) {
@@ -1992,9 +2038,8 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
         if (!bounds.start(failed)) return false;
         const size_t startMark = bounds.mark();  // Before it, bounds before any assignment
         // The variable's own values within its bounds
-        const auto boundedDomain = [&](int v) {
-            return VlNativeProgram::intersect(domains[v], {bounds.bound(v)});
-        };
+        const auto boundedDomain
+            = [&](int v) { return VlNativeProgram::intersect(domains[v], {bounds.bound(v)}); };
         // Per level, the earlier levels whose values its rejected values conflicted with
         std::vector<std::vector<int>> conflicts(nvars);
         std::vector<size_t> marks(nvars);  // Per level, the bounds before its assignment
@@ -2008,10 +2053,10 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
                 }
                 const size_t from = bounds.origin(u);
                 if (from == NATIVE_NO_ORIGIN || from < startMark) continue;
-                const int by = static_cast<int>(std::upper_bound(marks.begin(),
-                                                                 marks.begin() + level, from)
-                                                - marks.begin())
-                               - 1;
+                const int by
+                    = static_cast<int>(std::upper_bound(marks.begin(), marks.begin() + level, from)
+                                       - marks.begin())
+                      - 1;
                 if (by >= 0 && by < level) conflicts[level].push_back(by);
             }
         };
@@ -2041,9 +2086,8 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
         // on its other conflicts.
         std::vector<std::vector<uint64_t>> candidates(nvars);
         std::vector<std::vector<uint64_t>> preferreds(nvars);  // Those meeting its preferences
-        const auto preferred = [&](int v) {
-            return std::all_of(prefers[v].begin(), prefers[v].end(), holds);
-        };
+        const auto preferred
+            = [&](int v) { return std::all_of(prefers[v].begin(), prefers[v].end(), holds); };
         // Assign the value, narrowing the bounds through the constraints; false on a conflict
         int changes = NATIVE_REPAIR_CHANGES;  // Of a repair, values other than the seed's
         const auto assign = [&](int v, int level, uint64_t x) {
