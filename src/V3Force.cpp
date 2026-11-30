@@ -228,8 +228,7 @@ public:
         if (!varVscp->varp()->isForceableVpi()) {
             return new AstVarRef{flp, controlVscp, VAccess::READ};
         }
-        return new AstCExpr{flp, AstCExpr::Pure{}, "vlSymsp->_vm_contextp__->vpiForceCount()",
-                            32};
+        return new AstCExpr{flp, AstCExpr::Pure{}, "vlSymsp->_vm_contextp__->vpiForceCount()", 32};
     }
 
     // The read copy of a signal forced only through VPI is read only by VPI, which updates it
@@ -1103,9 +1102,8 @@ class ForceDiscoveryVisitor final : public VNVisitorConst {
         AstVarScope* const enVscp = info.m_forceEnVscp;
         AstVarScope* const valVscp = info.m_forceValVscp;
 
-        AstSenItem* const itemsp
-            = new AstSenItem{flp, VEdgeType::ET_CHANGED,
-                             ForceState::newControlSensep(flp, nodep, enVscp)};
+        AstSenItem* const itemsp = new AstSenItem{
+            flp, VEdgeType::ET_CHANGED, ForceState::newControlSensep(flp, nodep, enVscp)};
         AstActive* const activep = new AstActive{flp, "force-update", new AstSenTree{flp, itemsp}};
         activep->senTreeStorep(activep->sentreep());
 
@@ -1214,9 +1212,8 @@ class ForceDiscoveryVisitor final : public VNVisitorConst {
             AstVarScope* const valVscp = info.m_forceValVscp;
 
             // Build an update block triggered by force-enable changes.
-            AstSenItem* const itemsp
-                = new AstSenItem{flp, VEdgeType::ET_CHANGED,
-                                 ForceState::newControlSensep(flp, nodep, enVscp)};
+            AstSenItem* const itemsp = new AstSenItem{
+                flp, VEdgeType::ET_CHANGED, ForceState::newControlSensep(flp, nodep, enVscp)};
             AstActive* const activep
                 = new AstActive{flp, "force-update", new AstSenTree{flp, itemsp}};
             activep->senTreeStorep(activep->sentreep());

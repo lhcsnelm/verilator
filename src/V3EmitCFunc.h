@@ -1962,8 +1962,8 @@ public:
         if (funcp->dpiImportPrototype()) {
             // Called by name, as the C library may overload it (libc++ sin) or declare it with
             // another compatible type
-            putns(nodep, "[](auto... vlArgs) { return " + funcNameProtect(funcp)
-                             + "(vlArgs...); }");
+            putns(nodep,
+                  "[](auto... vlArgs) { return " + funcNameProtect(funcp) + "(vlArgs...); }");
             return;
         }
         putns(nodep, "&");

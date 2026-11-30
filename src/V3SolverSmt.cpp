@@ -128,12 +128,12 @@ public:
     // or nullptr if it passes through none: a null rand object handle has nothing to randomize
     static AstNodeExpr* newHandlesNotNullp(AstNodeExpr* chainp) {
         AstNodeExpr* condp = nullptr;
-        for (; chainp; chainp = VN_IS(chainp, MemberRef) ? VN_AS(chainp, MemberRef)->fromp()
-                                                          : nullptr) {
+        for (; chainp;
+             chainp = VN_IS(chainp, MemberRef) ? VN_AS(chainp, MemberRef)->fromp() : nullptr) {
             if (!VN_IS(chainp->dtypep()->skipRefp(), ClassRefDType)) continue;
             FileLine* const fl = chainp->fileline();
-            AstNodeExpr* const neqp = new AstNeq{fl, chainp->cloneTree(false),
-                                                 new AstConst{fl, AstConst::Null{}}};
+            AstNodeExpr* const neqp
+                = new AstNeq{fl, chainp->cloneTree(false), new AstConst{fl, AstConst::Null{}}};
             condp = condp ? new AstLogAnd{fl, neqp, condp} : neqp;
         }
         return condp;
