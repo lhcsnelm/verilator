@@ -489,17 +489,33 @@ static void checkArrays() {
     TEST_CHECK_HEX_EQ(getInt(uarr1h), 0x0c0);
 }
 
+static void forceInt(vpiHandle vh, PLI_INT32 val, PLI_INT32 flag) {
+    s_vpi_value v;
+    v.format = vpiIntVal;
+    v.value.integer = val;
+    vpi_put_value(vh, &v, nullptr, flag);
+}
+
 static void checkForceable() {
     // Only Verilator needs the forceable metacomment
     if (!TestSimulator::is_verilator()) return;
-    // Unsupported, must error rather than bypass the force control signals
-    TestVpiHandle hih = VPI_HANDLE("fs.hi");
-    TEST_CHECK_Z(hih);
-    TEST_CHECK_ERROR(1);
+    // Forcing a member forces its bits of the struct until released
     TestVpiHandle fsh = handle("fs");
+    TestVpiHandle hih = handle("fs.hi");
+    TestVpiHandle loh = memberHandle("lo", fsh, "t.fs.lo");
+    forceInt(hih, 0x5, vpiForceFlag);
+    TEST_CHECK_HEX_EQ(getInt(fsh), 0x500);
+    putInt(fsh, 0xfff);
+    TEST_CHECK_HEX_EQ(getInt(fsh), 0x5ff);
+    TEST_CHECK_HEX_EQ(getInt(hih), 0x5);
+    forceInt(hih, 0, vpiReleaseFlag);
+    putInt(loh, 0x3);
+    TEST_CHECK_HEX_EQ(getInt(fsh), 0x5c3);
+    TestVpiHandle hiselh = handle("fs.hi[1:0]");
+    TEST_CHECK_HEX_EQ(getInt(hiselh), 0x1);
     TestVpiHandle iter = vpi_iterate(vpiMember, fsh);
-    TEST_CHECK_Z(iter);
-    TEST_CHECK_ERROR(1);
+    TestVpiHandle firsth = vpi_scan(iter);
+    TEST_CHECK_HEX_EQ(getInt(firsth), 0x5);
 }
 
 //======================================================================
@@ -570,7 +586,7 @@ static void checkCbs() {
 
 extern "C" int mon_check() {
 #ifdef VERILATOR
-    Verilated::fatalOnVpiError(false);  // checkForceable expects errors
+    Verilated::fatalOnVpiError(false);  // checkProperties expects errors
 #endif
     checkHandles();
     checkProperties();

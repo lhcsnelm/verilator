@@ -394,6 +394,7 @@ class VerilatedVpioVar VL_NOT_FINAL : public VerilatedVpioVarBase {
     int32_t m_partselBits = -1;  // Part-select width, -1 means no part-select active
     std::string m_name;  // Variable name
     std::string m_fullNameOverride;  // Full name used instead of default, if non-empty
+    const VerilatedVar* m_aggVarp = nullptr;  // Packed struct/union a member selects from
 
 protected:
     void* m_varDatap = nullptr;  // varp()->datap() adjusted for array entries
@@ -431,6 +432,7 @@ public:
             m_fullNameOverride = vop->m_fullNameOverride;
             m_partselBits = vop->m_partselBits;
             m_bitOffset = vop->m_bitOffset;
+            m_aggVarp = vop->m_aggVarp;
             // Not copying m_prevDatap, must be nullptr
         }
     }
@@ -443,6 +445,16 @@ public:
     }
     uint32_t bitOffset() const override { return m_bitOffset; }
     int32_t partselBits() const override { return m_partselBits; }
+    // The variable that owns the storage and force state, the whole struct for a packed member
+    const VerilatedVar* storageVarp() const { return m_aggVarp ? m_aggVarp : varp(); }
+    // The same selection of a variable with the layout of storageVarp(), e.g. a force control
+    VerilatedVpioVar* withStorageOf(const VerilatedVar* otherVarp) const {
+        VerilatedVpioVar* const retp = new VerilatedVpioVar{this};  // LCOV_EXCL_BR_LINE
+        retp->m_varDatap = static_cast<uint8_t*>(otherVarp->datap())
+                           + (static_cast<uint8_t*>(m_varDatap)
+                              - static_cast<uint8_t*>(storageVarp()->datap()));
+        return retp;
+    }
     uint32_t bitSize() const {
         if (isStructOrUnion() && !isIndexedDimUnpacked()) return 0;
         if (m_partselBits >= 0) return static_cast<uint32_t>(m_partselBits);
@@ -525,6 +537,7 @@ public:
             VerilatedVpioVar* const retp = new VerilatedVpioVar{this};  // LCOV_EXCL_BR_LINE
             retp->m_fullNameOverride = std::string{fullname()} + memberName.substr(parentLen);
             retp->m_name = _vl_vpi_member_local_name(memberVarp->name());
+            retp->m_aggVarp = storageVarp();
             retp->m_varp = memberVarp;
             retp->m_indexedDim = -1;
             retp->m_index.clear();
@@ -1593,7 +1606,7 @@ VerilatedVpiError* VerilatedVpiImp::error_info() VL_MT_UNSAFE_ONE {
 VerilatedVpiImp::ForceControlSignalVops
 VerilatedVpiImp::getForceControlSignals(const VerilatedVpioVar* const baseSignalVop) {
     const VerilatedForceControlSignals* const forceControlSignalsp
-        = baseSignalVop->varp()->forceControlSignals();
+        = baseSignalVop->storageVarp()->forceControlSignals();
     // LCOV_EXCL_START - Would require a Verilation time error, so cannot test
     if (VL_UNLIKELY(!forceControlSignalsp)) {
         VL_VPI_ERROR_(
@@ -1616,6 +1629,15 @@ VerilatedVpiImp::getForceControlSignals(const VerilatedVpioVar* const baseSignal
         return {};
     }
     // LCOV_EXCL_STOP
+
+    if (baseSignalVop->storageVarp() != baseSignalVop->varp()) {
+        // A packed member is a bit slice, select the same bits of the integral control signals
+        using VopPtr = std::unique_ptr<VerilatedVpioVar>;
+        return VerilatedVpiImp::ForceControlSignalVops{
+            VopPtr{baseSignalVop->withStorageOf(forceEnableSignalVarp)},
+            VopPtr{baseSignalVop->withStorageOf(forceValueSignalVarp)},
+            VopPtr{baseSignalVop->withStorageOf(forceReadSignalVarp)}};
+    }
 
     // Adjust dimension and partselect to match the base signal, so that forcing a partial signal
     // doesn't exceed the bounds given by the base signal
@@ -2773,22 +2795,10 @@ static bool _vl_vpi_find_dotted_var(const std::string& scopename, const std::str
     }
 }
 
-static bool _vl_vpi_check_member_access(const char* funcp, const VerilatedVpioVar* vop) {
-    // Forceable packed struct/union members would bypass the force control signals
-    if (VL_UNLIKELY(vop->isPackedAgg() && vop->varp()->isForceable())) {
-        VL_VPI_ERROR_(__FILE__, __LINE__,
-                      "%s: Unsupported: member access of forceable packed struct/union '%s'",
-                      funcp, vop->fullname());
-        return false;
-    }
-    return true;
-}
-
 static VerilatedVpioVar* _vl_vpi_handle_member_by_name(const std::string& name,
                                                        const VerilatedVpioVar* vop) {
     const VerilatedScope* const scopep = vop->scopep();
     if (VL_UNLIKELY(!scopep)) return nullptr;
-    if (!_vl_vpi_check_member_access("vpi_handle_by_name", vop)) return nullptr;
     const std::string memberName = std::string{vop->varp()->name()} + "." + name;
     const VerilatedVar* const memberVarp = scopep->varFind(memberName.c_str());
     if (!memberVarp) return nullptr;
@@ -2898,6 +2908,16 @@ _vl_vpi_handle_dotted_indexed_member_by_name(const std::string& scopeAndName) {
     return _vl_vpi_handle_indexed_member_from_scope(topScopep, parts, 0);
 }
 
+// Apply the bit range part-select of a name, if any, to its variable handle
+static vpiHandle _vl_vpi_handle_part_select(vpiHandle handle, const VlVpiBitRange& bitRange) {
+    if (!bitRange.valid) return handle;
+    const VerilatedVpioVar* const varop = VerilatedVpioVar::castp(handle);
+    VerilatedVpioVar* const partselp
+        = varop ? varop->withPartSelect(bitRange.hi, bitRange.lo) : nullptr;
+    vpi_release_handle(handle);
+    return partselp ? partselp->castVpiHandle() : nullptr;
+}
+
 // for obtaining handles
 
 vpiHandle vpi_handle_by_name(PLI_BYTE8* namep, vpiHandle scope) {
@@ -3005,21 +3025,17 @@ vpiHandle vpi_handle_by_name(PLI_BYTE8* namep, vpiHandle scope) {
         if (!varp) {
             scopep = Verilated::threadContextp()->scopeFind(scopename.c_str());
             if (scopep) { varp = scopep->varFind(basename.c_str()); }
-            // Unpacked struct members are exposed as synthetic variables with dotted names.
-            // Exact unindexed member names can be found directly; indexed member paths need the
-            // component walker so array indices are applied before member offsets.
             if (!varp)
                 _vl_vpi_find_dotted_var(scopename, basename, scopep, varp, fullnameOverride);
-            // Packed struct/union members are found the same way, but only valid on a whole
-            // struct. Selecting through an array without an index, e.g. "arr.hi", must not
-            // resolve, as the member table has one entry for all elements.
-            if (varp && varp->isPackedNeedsIndex()) varp = nullptr;
+            // A struct/union member is reached through its parent, which applies array indices,
+            // rejects "arr.hi" without one, and links a packed member to its parent's force state
+            if (varp && varp->isMember()) varp = nullptr;
             if (!varp) {
-                if (VerilatedVpioVar* const memberp
-                    = _vl_vpi_handle_dotted_indexed_member_by_name(scopeAndName)) {
-                    return memberp->castVpiHandle();
-                }
-                return nullptr;
+                if (bitRange.valid) scopeAndName.resize(scopeAndName.rfind('['));
+                VerilatedVpioVar* const memberp
+                    = _vl_vpi_handle_dotted_indexed_member_by_name(scopeAndName);
+                if (!memberp) return nullptr;
+                return _vl_vpi_handle_part_select(memberp->castVpiHandle(), bitRange);
             }
         }
     }
@@ -3046,23 +3062,7 @@ vpiHandle vpi_handle_by_name(PLI_BYTE8* namep, vpiHandle scope) {
         if (!resultHandle) return nullptr;
     }
 
-    // If we have a bit range part-select, apply it
-    if (bitRange.valid) {
-        VerilatedVpioVar* const varop = VerilatedVpioVar::castp(resultHandle);
-        if (!varop) {
-            vpi_release_handle(resultHandle);
-            return nullptr;
-        }
-        VerilatedVpioVar* const partselp = varop->withPartSelect(bitRange.hi, bitRange.lo);
-        if (!partselp) {
-            vpi_release_handle(resultHandle);
-            return nullptr;
-        }
-        vpi_release_handle(resultHandle);
-        resultHandle = partselp->castVpiHandle();
-    }
-
-    return resultHandle;
+    return _vl_vpi_handle_part_select(resultHandle, bitRange);
 }
 
 vpiHandle vpi_handle_by_index(vpiHandle object, PLI_INT32 indx) {
@@ -3195,7 +3195,6 @@ vpiHandle vpi_iterate(PLI_INT32 type, vpiHandle object) {
     case vpiMember: {
         const VerilatedVpioVar* const vop = VerilatedVpioVar::castp(object);
         if (!vop || !(vop->isStructOrUnion() || vop->isPackedAgg())) return nullptr;
-        if (!_vl_vpi_check_member_access(__func__, vop)) return nullptr;
         return ((new VerilatedVpioMemberIter{vop})->castVpiHandle());
     }
     case vpiParameter: {
@@ -3739,7 +3738,7 @@ void vpi_get_value(vpiHandle object, p_vpi_value valuep) {
         // base signal, updated first, as the model updates it only where it reads it
 
         const auto forceControlSignals
-            = baseSignalVop->varp()->isForceable()
+            = baseSignalVop->storageVarp()->isForceable()
                   ? VerilatedVpiImp::getForceControlSignals(baseSignalVop)
                   : VerilatedVpiImp::ForceControlSignalVops{};
         const VerilatedVpioVar* const forceReadSignalVop = forceControlSignals.forceRead.get();
@@ -3755,7 +3754,8 @@ void vpi_get_value(vpiHandle object, p_vpi_value valuep) {
         // Verilation time error causes force control signals to be missing
         // NOLINTNEXTLINE(readability-simplify-boolean-expr);
         if (VL_UNLIKELY((errorOccurred && getForceControlSignalsError.level >= vpiError)
-                        || (baseSignalVop->varp()->isForceable() && (!forceReadSignalVop)))) {
+                        || (baseSignalVop->storageVarp()->isForceable()
+                            && (!forceReadSignalVop)))) {
 
             // Check if getForceControlSignals provided any additional error info
             const bool gotErrorMessage = vpi_chk_error(&getForceControlSignalsError);
@@ -3774,7 +3774,7 @@ void vpi_get_value(vpiHandle object, p_vpi_value valuep) {
             VerilatedVpiImp::updateForceRead(baseSignalVop, forceControlSignals);
         }
         const VerilatedVpioVarBase* const valueVop
-            = baseSignalVop->varp()->isForceable() ? forceReadSignalVop : baseSignalVop;
+            = baseSignalVop->storageVarp()->isForceable() ? forceReadSignalVop : baseSignalVop;
 
         vl_vpi_get_value(valueVop, valuep);
         return;
@@ -3823,7 +3823,7 @@ vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_
 
         // NOLINTNEXTLINE(readability-simplify-boolean-expr);
         if (VL_UNLIKELY((forceFlag == vpiForceFlag || forceFlag == vpiReleaseFlag)
-                        && !baseSignalVop->varp()->isForceable())) {
+                        && !baseSignalVop->storageVarp()->isForceable())) {
             VL_VPI_ERROR_("", 0, "vpi_put_value used with %s on non-forceable signal '%s'",
                           forceFlag == vpiForceFlag ? "vpiForceFlag" : "vpiReleaseFlag",
                           baseSignalVop->fullname());
@@ -3858,7 +3858,7 @@ vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_
         const int varBits = baseSignalVop->bitSize();
 
         const auto forceControlSignals
-            = baseSignalVop->varp()->isForceable()
+            = baseSignalVop->storageVarp()->isForceable()
                   ? VerilatedVpiImp::getForceControlSignals(baseSignalVop)
                   : VerilatedVpiImp::ForceControlSignalVops{};
         const VerilatedVpioVar* const forceEnableSignalVop = forceControlSignals.forceEnable.get();
@@ -3876,7 +3876,7 @@ vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_
         // Verilation time error causes force control signals to be missing
         // NOLINTNEXTLINE(readability-simplify-boolean-expr);
         if (VL_UNLIKELY(
-                baseSignalVop->varp()->isForceable()
+                baseSignalVop->storageVarp()->isForceable()
                 && (!forceEnableSignalVop || !forceValueSignalVop || !forceReadSignalVop))) {
 
             // Check if getForceControlSignals provided any additional error info
@@ -3914,7 +3914,8 @@ vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_
         };
 
         const std::function<void(const VerilatedVpioVar*, QData, size_t, size_t)> put_word
-            = baseSignalVop->varp()->isForceable() ? putForceableSignalWord : vl_vpi_put_word;
+            = baseSignalVop->storageVarp()->isForceable() ? putForceableSignalWord
+                                                          : vl_vpi_put_word;
 
         if (forceFlag == vpiForceFlag) {
             // Enable __VforceEn
@@ -3925,7 +3926,7 @@ vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_
             // (non-forced) value. Else, get the (still forced) value first, then clear the force
             // enable bits.
 
-            if (baseSignalVop->varp()->isContinuously()) {
+            if (baseSignalVop->storageVarp()->isContinuously()) {
                 VerilatedVpiImp::setAllBitsToValue(forceEnableSignalVop, 0);
                 updateVforceRd();
             }
@@ -3934,7 +3935,7 @@ vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_
             // release case, need to get the forced signal's raw data, since valuep could have
             // a format that modifies the data (e.g. vpiStringVal which pads with spaces)
             const s_vpi_value forcedValue
-                = baseSignalVop->varp()->isContinuously()
+                = baseSignalVop->storageVarp()->isContinuously()
                       ? s_vpi_value{}
                       : [&forceReadSignalVop]() {
                             s_vpi_value val{
@@ -3966,7 +3967,7 @@ vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_
                 VL_VPI_ERROR_RESET_();
             }  // LCOV_EXCL_STOP
 
-            if (!baseSignalVop->varp()->isContinuously()) {
+            if (!baseSignalVop->storageVarp()->isContinuously()) {
                 VerilatedVpiImp::setAllBitsToValue(forceEnableSignalVop, 0);
 
                 // If the signal is not continuously assigned, it should keep the forced value
@@ -4005,7 +4006,7 @@ vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_
                 else
                     datap[pos >> 3] &= ~(1 << (pos & 7));
             }
-            if (baseSignalVop->varp()->isForceable()) updateVforceRd();
+            if (baseSignalVop->storageVarp()->isForceable()) updateVforceRd();
             return object;
         } else if (valuep->format == vpiOctStrVal) {
             const int len = std::strlen(valuep->value.str);
@@ -4095,7 +4096,7 @@ vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_
         } else if (valuep->format == vpiRealVal) {
             if (valueVop->varp()->vltype() == VLVT_REAL) {
                 *(valueVop->readRealDatap()) = valuep->value.real;
-                if (baseSignalVop->varp()->isForceable()) updateVforceRd();
+                if (baseSignalVop->storageVarp()->isForceable()) updateVforceRd();
                 return object;
             }
         } else if (valuep->format == vpiScalarVal) {

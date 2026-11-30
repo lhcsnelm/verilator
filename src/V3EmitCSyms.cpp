@@ -539,12 +539,11 @@ class EmitCSyms final : EmitCBaseVisitorConst {
     // Packed struct/union members have no storage of their own; each is a row that is a bit slice
     // of the parent's storage, with the parent's storage type and entSize, and its bit offset
     // within the parent's element 0. VPI adds any packed/unpacked index offset.
-    // 'needsIndex' if an ancestor is an array, so the members are only valid after an index.
     void addPackedMemberRows(std::vector<std::string>& rows, const ScopeVarData& svd,
                              const std::string& byteOffset, const std::string& prettyPrefix,
                              const std::string& vlEnumType, uint32_t entSize,
-                             const AstNodeUOrStructDType* const sdtypep, const int parentBitOffset,
-                             const bool needsIndex) {
+                             const AstNodeUOrStructDType* const sdtypep,
+                             const int parentBitOffset) {
         for (const AstMemberDType* const itemp : sdtypep->memberspList()) {
             const AstNodeDType* const itemDTypep = itemp->dtypep();
             const std::string prettyName
@@ -553,8 +552,7 @@ class EmitCSyms final : EmitCBaseVisitorConst {
             const int bitOffset = parentBitOffset + itemp->lsb();
             const VarDims dims = getVarDims(itemDTypep);
             UASSERT_OBJ(dims.udim == 0, itemp, "Unpacked dimension in packed struct/union");
-            std::string flags = memberVlEnumDir(svd.m_varp, itemDTypep);
-            if (needsIndex) flags += "|VLVF_PACKED_NEEDS_INDEX";
+            const std::string flags = memberVlEnumDir(svd.m_varp, itemDTypep);
             rows.emplace_back("{\"" + V3OutFormatter::quoteNameControls(prettyName) + "\", "
                               + byteOffset + ", " + tableRowProps(itemp, vlEnumType, flags, dims)
                               + ", " + std::to_string(bitOffset) + ", " + std::to_string(entSize)
@@ -562,14 +560,12 @@ class EmitCSyms final : EmitCBaseVisitorConst {
             // Nested packed struct/union, or packed array of them: register the members of
             // the element at index offset 0
             const AstNodeDType* subDTypep = itemDTypep->skipRefp();
-            bool isArray = false;
             while (const AstPackArrayDType* const adtypep = VN_CAST(subDTypep, PackArrayDType)) {
                 subDTypep = adtypep->subDTypep()->skipRefp();
-                isArray = true;
             }
             if (const AstNodeUOrStructDType* const subp = VN_CAST(subDTypep, NodeUOrStructDType)) {
                 addPackedMemberRows(rows, svd, byteOffset, prettyName, vlEnumType, entSize, subp,
-                                    bitOffset, needsIndex || isArray);
+                                    bitOffset);
             }
         }
     }
@@ -589,10 +585,8 @@ class EmitCSyms final : EmitCBaseVisitorConst {
         // Only VlWide's size is not implied by vltype
         const uint32_t entSize
             = vlEnumType == "VLVT_WDATA" ? elemDTypep->widthWords() * (VL_EDATASIZE / 8) : 0;
-        bool isArray = elemCName != cName;
         while (const AstPackArrayDType* const adtypep = VN_CAST(elemDTypep, PackArrayDType)) {
             elemDTypep = adtypep->subDTypep()->skipRefp();
-            isArray = true;
         }
         const AstNodeUOrStructDType* const sdtypep = VN_CAST(elemDTypep, NodeUOrStructDType);
         if (!sdtypep || !sdtypep->packed()) return;
@@ -600,12 +594,11 @@ class EmitCSyms final : EmitCBaseVisitorConst {
         if (svd.m_varp->isParam()) {
             addPackedMemberRows(m_paramRows, svd,
                                 paramPtrIndex("&" + modClassName + "::" + elemCName), prettyPrefix,
-                                vlEnumType, entSize, sdtypep, 0, isArray);
+                                vlEnumType, entSize, sdtypep, 0);
             return;
         }
         std::vector<std::string> rows;
-        addPackedMemberRows(rows, svd, "0", prettyPrefix, vlEnumType, entSize, sdtypep, 0,
-                            isArray);
+        addPackedMemberRows(rows, svd, "0", prettyPrefix, vlEnumType, entSize, sdtypep, 0);
         const size_t nRows = rows.size();
         stmts.emplace_back("vlSymsp->" + protect("__Vscopep_" + svd.m_scopeName)
                            + "->varsInsertFromTable(" + varTableName(modClassName, std::move(rows))
@@ -1602,10 +1595,8 @@ EmitCSyms::TextStmts EmitCSyms::getSymCtorStmts() {
                     addUnpackedArrayUOrStructMemberVars(residual, svd, scopep, svd.m_varBasePretty,
                                                         varName(varp), varp->dtypep());
                 }
-                if (kind == TableEntryKind::PLAIN_RESIDUAL) {
-                    addPackedAggMemberVars(residual, svd, scopep, svd.m_varBasePretty,
-                                           varName(varp), varp->dtypep());
-                }
+                addPackedAggMemberVars(residual, svd, scopep, svd.m_varBasePretty, varName(varp),
+                                       varp->dtypep());
             }
 
             if (!rows.empty()) {
