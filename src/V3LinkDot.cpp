@@ -6965,6 +6965,16 @@ class LinkDotResolveVisitor final : public VNVisitor {
         }
         VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
     }
+    // Task of a class or of its base classes resolved before V3Param, nullptr if none
+    AstTask* classTaskp(AstClass* classp, const string& name) const {
+        while (classp) {
+            if (const VSymEnt* const foundp = m_statep->getNodeSym(classp)->findIdFlat(name)) {
+                return VN_CAST(foundp->nodep(), Task);
+            }
+            classp = classp->extendsp() ? classp->extendsp()->classOrNullp() : nullptr;
+        }
+        return nullptr;
+    }
     void visit(AstDisable* nodep) override {
         LINKDOT_VISIT_START();
         checkNoDot(nodep);
@@ -6986,6 +6996,16 @@ class LinkDotResolveVisitor final : public VNVisitor {
                                                  << " referenced by disable");
                 VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
                 return;
+            }
+            if (!nodep->targetp() && m_insideClassExtParam) {
+                // Method links wait for V3Param here, but V3LinkJump lowers disable before it
+                nodep->targetp(classTaskp(VN_CAST(m_modp, Class), nodep->targetRefp()->name()));
+                if (!nodep->targetp()) {
+                    nodep->v3warn(E_UNSUPPORTED, "Unsupported: disable of a task declared in or"
+                                                 " beyond a parameterized base class");
+                    VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
+                    return;
+                }
             }
             if (nodep->targetp()) {
                 nodep->targetRefp()->unlinkFrBack()->deleteTree();

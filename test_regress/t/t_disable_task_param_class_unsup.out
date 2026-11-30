@@ -1,0 +1,5 @@
+%Error-UNSUPPORTED: t/t_disable_task_param_class_unsup.v:15:5: Unsupported: disable of a task declared in or beyond a parameterized base class
+   15 |     disable rsp;
+      |     ^~~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to
