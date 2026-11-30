@@ -124,6 +124,20 @@ public:
         const AstBasicDType* const basicp = VN_CAST(dtypep, BasicDType);
         return basicp && basicp->isDouble();
     }
+    // Condition that the class handles chainp passes through, outermost first, are not null,
+    // or nullptr if it passes through none: a null rand object handle has nothing to randomize
+    static AstNodeExpr* newHandlesNotNullp(AstNodeExpr* chainp) {
+        AstNodeExpr* condp = nullptr;
+        for (; chainp;
+             chainp = VN_IS(chainp, MemberRef) ? VN_AS(chainp, MemberRef)->fromp() : nullptr) {
+            if (!VN_IS(chainp->dtypep()->skipRefp(), ClassRefDType)) continue;
+            FileLine* const fl = chainp->fileline();
+            AstNodeExpr* const neqp
+                = new AstNeq{fl, chainp->cloneTree(false), new AstConst{fl, AstConst::Null{}}};
+            condp = condp ? new AstLogAnd{fl, neqp, condp} : neqp;
+        }
+        return condp;
+    }
     // Constraint items are lowered in place, so while lowered they are held in the declarations
     // of a temporary block. When lowered to statements, the block stands where these go.
     static AstBegin* newItemsHolderp(FileLine* fl, AstNode* itemsp) {
@@ -1064,7 +1078,14 @@ class ConstraintExprVisitor final : public VNVisitor {
                                const bool isGlobalConstrained, const bool foreignStatic,
                                const RandomizeMode randMode, AstMemberRef* const memberRefp,
                                const std::string& smtName, AstNodeModule* const classOrPackagep,
-                               AstNodeModule* const classp, AstBegin* const initp) {
+                               AstNodeModule* const classp, AstBegin* initp) {
+        // A sub-object's variable is registered only while the handles reaching it are set
+        if (AstNodeExpr* const condp
+            = memberRefp ? SmtUtil::newHandlesNotNullp(memberRefp->fromp()) : nullptr) {
+            AstBegin* const blockp = new AstBegin{varp->fileline(), "", nullptr, false};
+            initp->addStmtsp(new AstIf{varp->fileline(), condp, blockp});
+            initp = blockp;
+        }
         uint32_t unpackedDims = 0;
         if (varp->dtypeSkipRefp()->isNonPackedArray()) {
             unpackedDims = varp->dtypep()->dimensions(false).second;
@@ -3093,6 +3114,28 @@ class SolverSmtLowering final : public V3SolverLowering {
     uint32_t m_uniqueConstraintId = 0;  // current ID of unique call
 
     // METHODS
+    // Reference to the rand object handle a constraint was cloned from, named by the path of
+    // handles before its own name (V3Randomize), or nullptr for a class's own constraint
+    AstNodeExpr* newClonedFromPathp(AstClass* classp, const AstConstraint* constrp) {
+        FileLine* const fl = constrp->fileline();
+        const std::string& name = constrp->name();
+        const size_t sepLen = std::strlen(GLOBAL_CONSTRAINT_SEPARATOR);
+        AstNodeExpr* pathp = nullptr;
+        for (size_t start = 0, pos;
+             (pos = name.find(GLOBAL_CONSTRAINT_SEPARATOR, start)) != std::string::npos;
+             start = pos + sepLen) {
+            const std::string memberName = name.substr(start, pos - start);
+            AstClass* ownerp = classp;
+            AstVar* varp;  // The handle may be declared in a base class
+            while (!(varp = VN_CAST(m_memberMap.findMember(ownerp, memberName), Var))) {
+                ownerp = ownerp->extendsp()->classp();
+            }
+            pathp = pathp ? static_cast<AstNodeExpr*>(new AstMemberRef{fl, pathp, varp})
+                          : new AstVarRef{fl, ownerp, varp, VAccess::READ};
+            classp = VN_AS(varp->dtypep()->skipRefp(), ClassRefDType)->classp();
+        }
+        return pathp;
+    }
     AstVar* getStaticRandModeVar(AstClass* const classp) {
         return m_modeVars.staticRandModeVarp(classp);
     }
@@ -4142,7 +4185,13 @@ public:
                             AstTaskRef* const setupTaskRefp
                                 = new AstTaskRef{constrp->fileline(), taskp};
                             setupTaskRefp->classOrPackagep(classp);
-                            setupAllTaskp->addStmtsp(setupTaskRefp->makeStmt());
+                            AstNodeStmt* stmtp = setupTaskRefp->makeStmt();
+                            if (AstNodeExpr* const pathp = newClonedFromPathp(classp, constrp)) {
+                                stmtp = new AstIf{constrp->fileline(),
+                                                  SmtUtil::newHandlesNotNullp(pathp), stmtp};
+                                VL_DO_DANGLING(pathp->deleteTree(), pathp);
+                            }
+                            setupAllTaskp->addStmtsp(stmtp);
                         });
                 }
             }
