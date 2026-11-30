@@ -1094,7 +1094,9 @@ void V3Control::addVarAttr(FileLine* fl, const string& module, const string& fta
             } else if (!ftask.empty()) {
                 fl->v3error("Signals inside functions/tasks cannot be marked forceable");
             } else {
-                V3ControlResolver::s().modules().at(module).vars().at(pattern).add(attr);
+                const bool wildcard = (module + pattern).find_first_of("*?") != string::npos;
+                V3ControlResolver::s().modules().at(module).vars().at(pattern).add(
+                    wildcard ? VAttrType{VAttrType::VAR_FORCEABLE_MATCHED} : attr);
             }
         } else {
             V3ControlModule& mod = V3ControlResolver::s().modules().at(module);

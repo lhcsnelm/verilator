@@ -101,6 +101,10 @@ The grammar of control commands is as follows:
 
    Same as :option:`/*verilator&32;forceable*/` metacomment.
 
+   With a wildcard module or signal name, only the signals that can be
+   forced are made forceable; strings, parameters, and class and package
+   variables are left out.
+
 .. option:: fsm_register_wrapper -module "<modulename>" -d "<port>" -q "<port>" -clock "<port>" [-reset "<port>"] [-reset_value "<param>"]
 
    Declares that the specified module is a transparent FSM state-register

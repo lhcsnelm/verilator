@@ -555,6 +555,13 @@ class LinkParseVisitor final : public VNVisitor {
 
         iterateChildren(nodep);
         m_varp = nullptr;
+        // Every signal of a module or interface VPI may write can be forced through VPI
+        if (v3Global.opt.vpiForceable() && nodep->isSigUserRWPublic() && !nodep->isForceable()
+            && !nodep->isParam() && !m_ftaskp && !VN_IS(m_modp, Class)
+            && !VN_IS(m_modp, Package)) {
+            nodep->setForceableVpi();
+            v3Global.setHasForceableSignals();
+        }
         // temporaries under an always aren't expected to be blocking
         if (m_procedurep && VN_IS(m_procedurep, Always))
             nodep->fileline()->modifyWarnOff(V3ErrorCode::BLKSEQ, true);
@@ -673,6 +680,14 @@ class LinkParseVisitor final : public VNVisitor {
             UASSERT_OBJ(m_varp, nodep, "Attribute not attached to variable");
             m_varp->setForceable();
             v3Global.setHasForceableSignals();
+            VL_DO_DANGLING(nodep->unlinkFrBack()->deleteTree(), nodep);
+        } else if (nodep->attrType() == VAttrType::VAR_FORCEABLE_MATCHED) {
+            UASSERT_OBJ(m_varp, nodep, "Attribute not attached to variable");
+            // A wildcard names the signals of modules and interfaces that may be forced
+            if (!m_varp->isParam() && !VN_IS(m_modp, Class) && !VN_IS(m_modp, Package)) {
+                m_varp->setForceableMatched();
+                v3Global.setHasForceableSignals();
+            }
             VL_DO_DANGLING(nodep->unlinkFrBack()->deleteTree(), nodep);
         } else if (nodep->attrType() == VAttrType::VAR_PUBLIC) {
             UASSERT_OBJ(m_varp, nodep, "Attribute not attached to variable");

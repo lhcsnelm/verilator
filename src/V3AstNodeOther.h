@@ -2470,6 +2470,8 @@ class AstVar final : public AstNode {
     bool m_trace : 1;  // Trace this variable
     bool m_isLatched : 1;  // Not assigned in all control paths of combo always
     bool m_isForceable : 1;  // May be forced/released externally from user C code
+    bool m_isForceableMatched : 1;  // Forceable from a wildcard, only if it can be forced
+    bool m_isForceableVpi : 1;  // Forceable by --vpi-forceable, forced only through VPI
     bool m_isForcedByCode : 1;  // May be forced/released from AstAssignForce/AstRelease
     bool m_isReadByDpi : 1;  // This variable can be read by a DPI Export
     bool m_isWrittenByDpi : 1;  // This variable can be written by a DPI Export
@@ -2538,6 +2540,8 @@ class AstVar final : public AstNode {
         m_trace = false;
         m_isLatched = false;
         m_isForceable = false;
+        m_isForceableMatched = false;
+        m_isForceableVpi = false;
         m_isForcedByCode = false;
         m_isReadByDpi = false;
         m_isWrittenByDpi = false;
@@ -2747,6 +2751,11 @@ public:
     AstVar* forceValVarp() const { return m_forceValVarp; }
     void forceValVarp(AstVar* const nodep) { m_forceValVarp = nodep; }
     void setForceable() { m_isForceable = true; }
+    bool isForceableMatched() const { return m_isForceableMatched; }
+    void setForceableMatched() { m_isForceableMatched = m_isForceable = true; }
+    bool isForceableVpi() const { return m_isForceableVpi; }
+    void setForceableVpi() { m_isForceableVpi = m_isForceableMatched = m_isForceable = true; }
+    void clearForceable() { m_isForceableVpi = m_isForceableMatched = m_isForceable = false; }
     void setForcedByCode() { m_isForcedByCode = true; }
     bool isForced() const { return m_isForceable || m_isForcedByCode; }
     bool isReadByDpi() const { return m_isReadByDpi; }

@@ -2432,6 +2432,16 @@ Summary:
 
    Enable the use of VPI and linking against the :file:`verilated_vpi.cpp` files.
 
+.. option:: --vpi-forceable
+
+   Make every signal that VPI may write, as with :vlopt:`--public-flat-rw` or
+   :option:`public_flat_rw`, forceable through :code:`vpi_put_value` with
+   :code:`vpiForceFlag`, without marking each one :option:`forceable`.
+   Signals that cannot be forced, such as strings, are left out. These
+   signals are forced and released only through VPI: their force control
+   signals are not for C++ code. Forceable signals are no longer merged
+   with the signals connected to them, which slows the model.
+
 .. option:: --waiver-multiline
 
    When using :vlopt:`--waiver-output \<filename\> <--waiver-output>`,

@@ -1411,6 +1411,8 @@ public:
         std::unique_ptr<VerilatedVpioVar> forceRead;
     };
     static ForceControlSignalVops getForceControlSignals(const VerilatedVpioVar* vop);
+    static void updateForceRead(const VerilatedVpioVar* baseSignalVop,
+                                const ForceControlSignalVops& controls);
 
     template <typename T>
     static T getReadDataWord(const VerilatedVpioVar* baseSignalVop,
@@ -1769,6 +1771,34 @@ double VerilatedVpiImp::getReadDataWord(const VerilatedVpioVar* baseSignalVop,
     const double forceValueData = *forceValueSignalVop->readRealDatap();
     const double readData = forceEnableData ? forceValueData : baseSignalData;
     return readData;
+}
+
+// Set __VforceRd to the value the signal reads as, from its force enable and value
+void VerilatedVpiImp::updateForceRead(const VerilatedVpioVar* baseSignalVop,
+                                      const ForceControlSignalVops& controls) {
+    const VerilatedVpioVar* const enVop = controls.forceEnable.get();
+    const VerilatedVpioVar* const valVop = controls.forceValue.get();
+    const VerilatedVpioVar* const rdVop = controls.forceRead.get();
+    if (baseSignalVop->varp()->vltype() == VLVT_REAL) {
+        *rdVop->readRealDatap() = getReadDataWord<double>(baseSignalVop, enVop, valVop, 64, 0);
+        return;
+    }
+    const std::size_t wordSize = 8ULL * vlTypeSize(rdVop->varp()->vltype());
+    assert(wordSize > 0);
+    const uint32_t varBits = baseSignalVop->bitSize();
+    const std::size_t numChunks = (varBits / wordSize);
+    for (std::size_t i{0}; i < numChunks; ++i) {
+        const QData readData
+            = getReadDataWord<QData>(baseSignalVop, enVop, valVop, wordSize, i * wordSize);
+        vl_vpi_put_word(rdVop, readData, wordSize, i * wordSize);
+    }
+    // addOffset == varBits would trigger assertion in vl_vpi_var_access_info even if
+    // bitCount == 0, so first check if there is a remainder
+    if (varBits % wordSize != 0) {
+        const QData readData = getReadDataWord<QData>(baseSignalVop, enVop, valVop,
+                                                      varBits % wordSize, numChunks * wordSize);
+        vl_vpi_put_word(rdVop, readData, varBits % wordSize, numChunks * wordSize);
+    }
 }
 
 std::size_t VerilatedVpiImp::vlTypeSize(const VerilatedVarType vltype) {
@@ -3706,12 +3736,13 @@ void vpi_get_value(vpiHandle object, p_vpi_value valuep) {
 
     if (const VerilatedVpioVar* const baseSignalVop = VerilatedVpioVar::castp(object)) {
         // If the signal is forceable, read the value from the __VforceRd signal instead of the
-        // base signal
+        // base signal, updated first, as the model updates it only where it reads it
 
-        const std::unique_ptr<VerilatedVpioVar> forceReadSignalVop
+        const auto forceControlSignals
             = baseSignalVop->varp()->isForceable()
-                  ? std::move(VerilatedVpiImp::getForceControlSignals(baseSignalVop).forceRead)
-                  : nullptr;
+                  ? VerilatedVpiImp::getForceControlSignals(baseSignalVop)
+                  : VerilatedVpiImp::ForceControlSignalVops{};
+        const VerilatedVpioVar* const forceReadSignalVop = forceControlSignals.forceRead.get();
         t_vpi_error_info getForceControlSignalsError{};
         const bool errorOccurred = vpi_chk_error(&getForceControlSignalsError);
         // LCOV_EXCL_START - Cannot test, since getForceControlSignals does not (currently) produce
@@ -3739,8 +3770,11 @@ void vpi_get_value(vpiHandle object, p_vpi_value valuep) {
             return;
         }  // LCOV_EXCL_STOP
 
+        if (forceReadSignalVop) {
+            VerilatedVpiImp::updateForceRead(baseSignalVop, forceControlSignals);
+        }
         const VerilatedVpioVarBase* const valueVop
-            = baseSignalVop->varp()->isForceable() ? forceReadSignalVop.get() : baseSignalVop;
+            = baseSignalVop->varp()->isForceable() ? forceReadSignalVop : baseSignalVop;
 
         vl_vpi_get_value(valueVop, valuep);
         return;
@@ -3818,6 +3852,9 @@ vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_
             return object;
         }
         VerilatedVpiImp::evalNeeded(true);
+        if (forceFlag == vpiForceFlag || forceFlag == vpiReleaseFlag) {
+            Verilated::threadContextp()->vpiForceCountIncrement();
+        }
         const int varBits = baseSignalVop->bitSize();
 
         const auto forceControlSignals
@@ -3860,36 +3897,9 @@ vpiHandle vpi_put_value(vpiHandle object, p_vpi_value valuep, p_vpi_time /*time_
         const VerilatedVpioVar* const valueVop
             = (forceFlag == vpiForceFlag) ? forceValueSignalVop : baseSignalVop;
 
-        const auto updateVforceRd
-            = [forceEnableSignalVop, forceValueSignalVop, forceReadSignalVop, baseSignalVop]() {
-                  if (baseSignalVop->varp()->vltype() == VLVT_REAL) {
-                      const double readData = VerilatedVpiImp::getReadDataWord<double>(
-                          baseSignalVop, forceEnableSignalVop, forceValueSignalVop, 64, 0);
-                      *forceReadSignalVop->readRealDatap() = readData;
-                      return;
-                  }
-
-                  const std::size_t wordSize
-                      = 8ULL * VerilatedVpiImp::vlTypeSize(forceReadSignalVop->varp()->vltype());
-                  assert(wordSize > 0);
-                  const uint32_t varBits = baseSignalVop->bitSize();
-                  const std::size_t numChunks = (varBits / wordSize);
-                  for (std::size_t i{0}; i < numChunks; ++i) {
-                      const QData readData = VerilatedVpiImp::getReadDataWord<QData>(
-                          baseSignalVop, forceEnableSignalVop, forceValueSignalVop, wordSize,
-                          i * wordSize);
-                      vl_vpi_put_word(forceReadSignalVop, readData, wordSize, i * wordSize);
-                  }
-                  // addOffset == varBits would trigger assertion in vl_vpi_var_access_info even if
-                  // bitCount == 0, so first check if there is a remainder
-                  if (varBits % wordSize != 0) {
-                      const QData readData = VerilatedVpiImp::getReadDataWord<QData>(
-                          baseSignalVop, forceEnableSignalVop, forceValueSignalVop,
-                          varBits % wordSize, numChunks * wordSize);
-                      vl_vpi_put_word(forceReadSignalVop, readData, varBits % wordSize,
-                                      numChunks * wordSize);
-                  }
-              };
+        const auto updateVforceRd = [&forceControlSignals, baseSignalVop]() {
+            VerilatedVpiImp::updateForceRead(baseSignalVop, forceControlSignals);
+        };
 
         const std::function<void(const VerilatedVpioVar*, QData, size_t, size_t)>
             putForceableSignalWord

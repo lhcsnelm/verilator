@@ -371,6 +371,7 @@ public:
         TYPENAME,                       // V3Width processes
         //
         VAR_FORCEABLE,                  // V3LinkParse moves to AstVar::isForceable
+        VAR_FORCEABLE_MATCHED,          // VAR_FORCEABLE from a wildcard, where it can apply
         VAR_FSM_ARC_INCLUDE_COND,       // V3LinkParse moves to AstVar::attrFsmArcInclCond
         VAR_FSM_ARC_INCLUDE_COND_AUTO,  // Flavors of above option - setting expand mode per FSM
         VAR_FSM_ARC_INCLUDE_COND_AUTO_EXPAND,
@@ -403,7 +404,7 @@ public:
             "ENUM_NEXT", "ENUM_PREV", "ENUM_NAME", "ENUM_VALID",
             "FUNC_ARG_PROTO", "FUNC_RETURN_PROTO",
             "TYPEID", "TYPENAME",
-            "VAR_FORCEABLE", "VAR_FSM_ARC_INCLUDE_COND",
+            "VAR_FORCEABLE", "VAR_FORCEABLE_MATCHED", "VAR_FSM_ARC_INCLUDE_COND",
             "VAR_FSM_ARC_INCLUDE_COND_AUTO",
             "VAR_FSM_ARC_INCLUDE_COND_AUTO_EXPAND",
             "VAR_FSM_ARC_INCLUDE_COND_FULL",

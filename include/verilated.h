@@ -599,6 +599,7 @@ protected:
         std::atomic<bool> m_assertCtlsLocked{false};  // All assertion-control updates are ignored
         int m_stopReserved = 0;  // Posted $stop requests not yet executed
         bool m_executingFinal = false;  // Running generated final() code
+        uint32_t m_vpiForceCount = 0;  // Number of VPI forces and releases
         uint64_t m_profExecStart = 1;  // +prof+exec+start time
         uint32_t m_profExecWindow = 2;  // +prof+exec+window size
         // Slow path
@@ -731,6 +732,9 @@ public:
     void gotError(bool flag) VL_MT_SAFE;
     /// Return if got a $finish or $stop/error
     bool gotFinish() const VL_MT_SAFE { return m_s.m_gotFinish; }
+    /// Internal: Number of VPI forces and releases, on which wildcard forceables update
+    uint32_t vpiForceCount() const VL_MT_SAFE { return m_ns.m_vpiForceCount; }
+    void vpiForceCountIncrement() VL_MT_SAFE { ++m_ns.m_vpiForceCount; }
     /// Set if got a $finish or $stop/error
     void gotFinish(bool flag) VL_MT_SAFE;
     /// Check if generated final() code is executing

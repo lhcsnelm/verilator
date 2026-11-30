@@ -220,6 +220,25 @@ public:
         return VN_IS(dtypep->skipRefp(), UnpackArrayDType);
     }
 
+    // What the external force controls of varVscp are sensed by. A signal forceable by
+    // --vpi-forceable is forced only through VPI, which counts its forces and releases, so all
+    // such signals share one trigger instead of one per control signal.
+    static AstNodeExpr* newControlSensep(FileLine* flp, AstVarScope* varVscp,
+                                         AstVarScope* controlVscp) {
+        if (!varVscp->varp()->isForceableVpi()) {
+            return new AstVarRef{flp, controlVscp, VAccess::READ};
+        }
+        return new AstCExpr{flp, AstCExpr::Pure{}, "vlSymsp->_vm_contextp__->vpiForceCount()",
+                            32};
+    }
+
+    // The read copy of a signal forced only through VPI is read only by VPI, which updates it
+    // first, so the model need not keep it current
+    static bool readCopyVpiOnly(const VarForceInfo& info) {
+        const AstVar* const varp = info.m_varVscp->varp();
+        return varp->isForceableVpi() && !isUnpackedArrayDType(varp->dtypep());
+    }
+
     static bool isBitwiseDType(const AstNode* nodep) {
         const AstBasicDType* const basicp = nodep->dtypep()->skipRefp()->basicp();
         return basicp && !basicp->isDouble() && !basicp->isString() && !basicp->isOpaque();
@@ -900,6 +919,7 @@ public:
                         itemsp = nextp;
                     }
                 };
+                if (readCopyVpiOnly(info)) continue;
                 addSenItem(info.m_forceEnVscp);
                 addSenItem(info.m_forceValVscp);
                 AstVarRef* const origSenRefp = new AstVarRef{flp, info.m_varVscp, VAccess::READ};
@@ -1083,8 +1103,9 @@ class ForceDiscoveryVisitor final : public VNVisitorConst {
         AstVarScope* const enVscp = info.m_forceEnVscp;
         AstVarScope* const valVscp = info.m_forceValVscp;
 
-        AstSenItem* const itemsp = new AstSenItem{flp, VEdgeType::ET_CHANGED,
-                                                  new AstVarRef{flp, enVscp, VAccess::READ}};
+        AstSenItem* const itemsp
+            = new AstSenItem{flp, VEdgeType::ET_CHANGED,
+                             ForceState::newControlSensep(flp, nodep, enVscp)};
         AstActive* const activep = new AstActive{flp, "force-update", new AstSenTree{flp, itemsp}};
         activep->senTreeStorep(activep->sentreep());
 
@@ -1193,8 +1214,9 @@ class ForceDiscoveryVisitor final : public VNVisitorConst {
             AstVarScope* const valVscp = info.m_forceValVscp;
 
             // Build an update block triggered by force-enable changes.
-            AstSenItem* const itemsp = new AstSenItem{flp, VEdgeType::ET_CHANGED,
-                                                      new AstVarRef{flp, enVscp, VAccess::READ}};
+            AstSenItem* const itemsp
+                = new AstSenItem{flp, VEdgeType::ET_CHANGED,
+                                 ForceState::newControlSensep(flp, nodep, enVscp)};
             AstActive* const activep
                 = new AstActive{flp, "force-update", new AstSenTree{flp, itemsp}};
             activep->senTreeStorep(activep->sentreep());
@@ -1723,7 +1745,7 @@ class ForceReplaceVisitor final : public VNVisitor {
                 VL_DO_DANGLING(pushDeletep(nodep), nodep);
                 return;
             }
-            if (m_inLogic && m_stmtp) {
+            if (m_inLogic && m_stmtp && !ForceState::readCopyVpiOnly(*varInfop)) {
                 m_stmtp->addNextHere(m_state.createForceRdUpdateStmt(*varInfop));
             }
             return;
@@ -1848,6 +1870,20 @@ static void assignAllImpl(AstNetlist* nodep, ForceState::ForceHelperVarsByVar& h
 }
 
 void V3Force::forceAndAssignAll(AstNetlist* nodep) {
+    // A wildcard or --vpi-forceable leaves out what cannot be forced
+    nodep->foreach([](AstVar* varp) {
+        if (!varp->isForceableMatched()) return;
+        AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
+        const AstBasicDType* const basicp = dtypep->basicp();
+        if (AstUnpackArrayDType* const arrayp = VN_CAST(dtypep, UnpackArrayDType)) {
+            if (!ForceState::isBitwiseDType(arrayp->unpackDimensions().back()->subDTypep())) {
+                varp->clearForceable();
+            }
+        } else if (VN_IS(dtypep, IfaceRefDType) || VN_IS(dtypep, ClassRefDType)
+                   || (basicp && basicp->isOpaque() && !basicp->isDouble())) {
+            varp->clearForceable();
+        }
+    });
     const VNUser3InUse user3InUse;
     ForceState::ForceHelperVarsByVar helperVars;
     ForceState::ProtectedVarRefSet permanentlyProtected;

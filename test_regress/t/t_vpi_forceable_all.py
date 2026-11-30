@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+# DESCRIPTION: Verilator: Verilog Test driver/expect definition
+#
+# This program is free software; you can redistribute it and/or modify it
+# under the terms of either the GNU Lesser General Public License Version 3
+# or the Perl Artistic License Version 2.0.
+# SPDX-FileCopyrightText: 2026 Wilson Snyder
+# SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
+
+
+import vltest_bootstrap
+
+test.scenarios('simulator')
+test.top_filename = "t/t_vpi_force.v"
+test.pli_filename = "t/t_vpi_force.cpp"
+test.golden_filename = "t/t_vpi_force.out"
+
+# The signals forced through VPI are made forceable by --vpi-forceable, not by metacomments
+test.compile(
+    make_top_shell=False,
+    make_main=False,
+    make_pli=True,
+    threads=2 if test.vltmt else 1,
+    verilator_flags2=[
+        "--binary",
+        "--vpi",
+        test.build_jobs_groups,
+        "--CFLAGS -O0",
+        "--public-flat-rw",
+        "--vpi-forceable",
+        test.pli_filename,
+    ],
+    v_flags2=["+define+USE_VPI_NOT_DPI"])
+
+test.execute(use_libvpi=True, check_finished=True, expect_filename=test.golden_filename)
+
+test.passes()
