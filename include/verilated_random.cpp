@@ -636,8 +636,43 @@ static int64_t vlNativeSigned(uint64_t value, int width) {
     return static_cast<int64_t>((value ^ sign) - sign);
 }
 
-// Union of disjoint intervals of unsigned values, in order
-using VlNativeIntervals = std::vector<std::pair<uint64_t, uint64_t>>;
+// Union of disjoint intervals of unsigned values, in order. As a search makes and drops these at
+// every step, and most are one or two intervals, those are kept in place
+class VlNativeIntervals final {
+    using Interval = std::pair<uint64_t, uint64_t>;
+    static constexpr size_t IN_PLACE = 2;
+    Interval m_inPlace[IN_PLACE];
+    size_t m_size = 0;  // Of those in place
+    std::vector<Interval> m_more;  // Instead, all of them where more
+
+public:
+    VlNativeIntervals() = default;
+    VlNativeIntervals(std::initializer_list<Interval> intervals) {
+        for (const Interval& iv : intervals) push_back(iv);
+    }
+    size_t size() const { return m_more.empty() ? m_size : m_more.size(); }
+    bool empty() const { return !size(); }
+    Interval* begin() { return m_more.empty() ? m_inPlace : m_more.data(); }
+    Interval* end() { return begin() + size(); }
+    const Interval* begin() const { return m_more.empty() ? m_inPlace : m_more.data(); }
+    const Interval* end() const { return begin() + size(); }
+    const Interval& operator[](size_t i) const { return begin()[i]; }
+    const Interval& front() const { return *begin(); }
+    Interval& back() { return end()[-1]; }
+    const Interval& back() const { return end()[-1]; }
+    void push_back(const Interval& iv) {
+        if (m_more.empty() && m_size < IN_PLACE) {
+            m_inPlace[m_size++] = iv;
+            return;
+        }
+        if (m_more.empty()) {
+            m_more.assign(m_inPlace, m_inPlace + m_size);
+            m_size = 0;
+        }
+        m_more.push_back(iv);
+    }
+    void emplace_back(uint64_t lo, uint64_t hi) { push_back({lo, hi}); }
+};
 
 class VlNativeProgram final {
 public:
@@ -1231,7 +1266,7 @@ public:
         return result;
     }
     static VlNativeIntervals unite(VlNativeIntervals a, const VlNativeIntervals& b) {
-        a.insert(a.end(), b.begin(), b.end());
+        for (const auto& iv : b) a.push_back(iv);
         std::sort(a.begin(), a.end());
         VlNativeIntervals result;
         for (const auto& x : a) {
@@ -2032,6 +2067,31 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
         prog.eval(prog.m_cones[c], varValues, values);
         return values[prog.m_roots[c]] != 0;
     };
+    // While a variable's values are listed, only its value changes, so a constraint evaluated
+    // once in the listing is evaluated again on just the nodes of its cone reading it
+    int listings = 0;
+    int listing = 0;  // The listing going on, else 0
+    std::vector<int> listedIn(prog.m_roots.size(), 0);  // Per constraint, its listing
+    std::vector<std::vector<int>> readingCones(prog.m_roots.size());  // Then those nodes
+    std::vector<char> readsListed(prog.m_nodes.size());  // Per node of the cone, if it reads it
+    const auto evalListed = [&](int c, int v) {
+        if (listing && listedIn[c] == listing) {
+            prog.eval(readingCones[c], varValues, values);
+            return;
+        }
+        prog.eval(prog.m_cones[c], varValues, values);
+        if (!listing) return;
+        listedIn[c] = listing;
+        readingCones[c].clear();
+        for (const int n : prog.m_cones[c]) {
+            const VlNativeNode& node = prog.m_nodes[n];
+            readsListed[n] = node.m_op == VlNativeOp::VAR
+                                 ? node.m_value == static_cast<uint64_t>(v)
+                                 : std::any_of(std::begin(node.m_args), std::end(node.m_args),
+                                               [&](int arg) { return arg >= 0 && readsListed[arg]; });
+            if (readsListed[n]) readingCones[c].push_back(n);
+        }
+    };
     std::string deepest;  // Variable a failed search got stuck before
     using Completes = std::vector<std::vector<int>>;
     using Narrows = std::vector<std::vector<std::pair<int, int>>>;
@@ -2150,7 +2210,8 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
         const auto consistent = [&](int v, int level) {
             for (const Completes* const csp : {&hardCompletes, &completes}) {
                 for (const int c : (*csp)[v]) {
-                    if (!holds(c)) {
+                    evalListed(c, v);
+                    if (!values[prog.m_roots[c]]) {
                         conflict(level, c);
                         return false;
                     }
@@ -2158,7 +2219,7 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
             }
             for (const Narrows* const nsp : {&hardNarrows, &narrows}) {
                 for (const auto& cu : (*nsp)[v]) {
-                    prog.eval(prog.m_cones[cu.first], varValues, values);
+                    evalListed(cu.first, v);
                     const auto& bound = bounds.bound(cu.second);
                     if (!VlNativeProgram::meet(
                             domains[cu.second],
@@ -2179,13 +2240,14 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
         std::vector<bool> deferred(nvars);  // Per variable, its lists not yet made
         const auto preferred
             = [&](int v) { return std::all_of(prefers[v].begin(), prefers[v].end(), holds); };
-        // Assign the value, narrowing the bounds through the constraints; false on a conflict
+        // Assign the value, narrowing the bounds through the constraints; false on a conflict.
+        // Checked if found consistent already, at the bounds the level started with
         int changes = NATIVE_REPAIR_CHANGES;  // Of a repair, values other than the seed's
-        const auto assign = [&](int v, int level, uint64_t x) {
+        const auto assign = [&](int v, int level, uint64_t x, bool checked) {
             --budget;  // Each value tried
             if (seedp && x != (*seedp)[v]) --changes;
             varValues[v] = x;
-            if (!consistent(v, level)) return false;
+            if (!checked && !consistent(v, level)) return false;
             if (bounds.narrow(v, {x, x}, failed)) return true;
             // Each constraint narrowing on the way to the wipe-out took part in it
             for (const int c : bounds.culprits()) conflict(level, c);
@@ -2267,6 +2329,7 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
                     const auto list = [&] {
                         candidates[v].clear();
                         preferreds[v].clear();
+                        listing = ++listings;
                         for (const auto& iv : bounded) {
                             for (uint64_t x = iv.first;; ++x) {
                                 varValues[v] = x;
@@ -2277,6 +2340,7 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
                                 if (x == iv.second) break;
                             }
                         }
+                        listing = 0;
                     };
                     if (entering) {
                         // A saved value allowed and preferred is taken first, so the others are
@@ -2288,7 +2352,7 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
                             varValues[v] = x;
                             if (consistent(v, level) && preferred(v)) {
                                 deferred[v] = true;
-                                found = assign(v, level, x);
+                                found = assign(v, level, x, true);
                             }
                         }
                         if (!deferred[v]) list();
@@ -2307,14 +2371,14 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
                         if (entering && hasSaved[v] && !found && it != xs.end()) {
                             *it = xs.back();
                             xs.pop_back();
-                            found = assign(v, level, saved[v]);
+                            found = assign(v, level, saved[v], true);
                         }
                         while (!found && !xs.empty()) {
                             const size_t k = vlNativeBelowEq(rngr, xs.size() - 1);
                             const uint64_t x = xs[k];
                             xs[k] = xs.back();
                             xs.pop_back();
-                            found = assign(v, level, x);
+                            found = assign(v, level, x, true);
                         }
                     }
                 } else {
@@ -2351,7 +2415,7 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
                     }
                     VlNativeIntervals probed;
                     if (entering && hasSaved[v] && vlNativeContains(domain, saved[v])) {
-                        found = assign(v, level, saved[v]);
+                        found = assign(v, level, saved[v], false);
                     }
                     for (const bool fromPreferred : {true, false}) {
                         const VlNativeIntervals& from = fromPreferred ? preferredDomain : domain;
@@ -2364,7 +2428,7 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
                             // With the bits constraints fix, if that stays in the domain
                             const uint64_t x
                                 = (vlNativePick(rngr, in) & ~knownMasks[v]) | knownValues[v];
-                            if (vlNativeContains(in, x)) found = assign(v, level, x);
+                            if (vlNativeContains(in, x)) found = assign(v, level, x, false);
                         }
                     }
                 }
@@ -3643,27 +3707,12 @@ void VlRandomizer::reportUnsatCore(VlSolverSession& sess) VL_REQUIRES(sess.m_mut
     if (Verilated::threadContextp()->warnUnsatConstr()) {
         for (const int n : numbers) {
             if (static_cast<size_t>(n) < m_constraints_line.size()) {
-                const std::string& constraint_info = m_constraints_line[n];
-                // Parse "filename:linenum   source" format, parts optional
-                std::string filename;
-                int linenum = 0;
-                std::string source = constraint_info;
-                const size_t colon_pos = constraint_info.find(':');
-                if (colon_pos != std::string::npos) {
-                    filename = constraint_info.substr(0, colon_pos);
-                    const size_t space_pos = constraint_info.find("   ", colon_pos);
-                    const size_t num_end
-                        = space_pos == std::string::npos ? constraint_info.size() : space_pos;
-                    linenum = std::atoi(
-                        constraint_info.substr(colon_pos + 1, num_end - colon_pos - 1).c_str());
-                    source = space_pos == std::string::npos
-                                 ? ""
-                                 : constraint_info.substr(space_pos + 3);
-                }
+                const ConstraintLine& line = m_constraints_line[n];
+                const std::string source = line.m_source;
                 std::string msg = "UNSATCONSTR: Unsatisfied constraint";
                 const size_t start = source.find_first_not_of(" \t");
                 if (start != std::string::npos) msg += ": '" + source.substr(start) + "'";
-                VL_WARN_MT(filename.c_str(), linenum, "", msg.c_str());
+                VL_WARN_MT(line.m_filename, static_cast<int>(line.m_linenum), "", msg.c_str());
             }
         }
     }
@@ -3817,16 +3866,8 @@ void VlRandomizer::hard(std::string constraint, std::initializer_list<const char
     // known yet here
     m_constraintVarNames.insert(m_constraintVarNames.end(), varNames.begin(), varNames.end());
     m_constraintVarEnds.push_back(m_constraintVarNames.size());
-    // Format constraint location: "filename:linenum   source"
     if (filename[0] != '\0' || source[0] != '\0') {
-        std::string line;
-        if (filename[0] != '\0') {
-            line = std::string(filename) + ":" + std::to_string(linenum);
-            if (source[0] != '\0') line += "   " + std::string(source);
-        } else {
-            line = source;
-        }
-        m_constraints_line.emplace_back(std::move(line));
+        m_constraints_line.push_back({filename, linenum, source});
     }
 }
 
