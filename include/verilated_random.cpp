@@ -652,6 +652,10 @@ public:
     std::string m_failure;  // Where a constraint could not be parsed
 
 private:
+    std::vector<uint64_t> m_reads;  // Per node, a bit per variable it reads, modulo 64
+    std::vector<std::string> m_texts;  // The constraints as given
+    // Per constraint as given, its first node and first constraint
+    std::vector<std::pair<size_t, size_t>> m_firsts;
     const std::string* m_textp = nullptr;
     size_t m_pos = 0;
     std::unordered_map<std::string, int> m_varIndex;
@@ -674,6 +678,9 @@ private:
     int add(VlNativeOp op, int width, int a = -1, int b = -1, int c = -1, uint64_t value = 0) {
         if (width < 1 || width > 64) return -1;
         m_nodes.push_back({op, width, {a, b, c}, value});
+        uint64_t reads = op == VlNativeOp::VAR ? 1ULL << (value % 64) : 0;
+        for (const int arg : {a, b, c}) reads |= arg >= 0 ? m_reads[arg] : 0;
+        m_reads.push_back(reads);
         return static_cast<int>(m_nodes.size()) - 1;
     }
     int width(int node) const { return m_nodes[node].m_width; }
@@ -861,10 +868,31 @@ private:
         m_cones.push_back(std::move(cone));
         m_rootVars.push_back(std::move(vars));
     }
+    // Append constraint c as given to a program of the same variables, as parsing it would
+    void copy(const VlNativeProgram& from, size_t c) {
+        const bool last = c + 1 == from.m_firsts.size();
+        const size_t nodeEnd = last ? from.m_nodes.size() : from.m_firsts[c + 1].first;
+        const size_t rootEnd = last ? from.m_roots.size() : from.m_firsts[c + 1].second;
+        const int offset = static_cast<int>(m_nodes.size() - from.m_firsts[c].first);
+        for (size_t n = from.m_firsts[c].first; n < nodeEnd; ++n) {
+            m_nodes.push_back(from.m_nodes[n]);
+            for (int& arg : m_nodes.back().m_args) arg += arg >= 0 ? offset : 0;
+            m_reads.push_back(from.m_reads[n]);
+        }
+        for (size_t r = from.m_firsts[c].second; r < rootEnd; ++r) {
+            m_roots.push_back(from.m_roots[r] + offset);
+            m_cones.push_back(from.m_cones[r]);
+            for (int& n : m_cones.back()) n += offset;
+            m_rootVars.push_back(from.m_rootVars[r]);
+        }
+    }
 
 public:
+    // Constraints of the same text as in the program given, of the same variables, are copied
+    // from it rather than parsed again
     VlNativeProgram(const std::vector<std::pair<std::string, int>>& vars,
-                    const std::vector<std::string>& constraints, size_t nhard) {
+                    std::vector<std::string> constraints, size_t nhard,
+                    const VlNativeProgram* fromp) {
         for (const auto& var : vars) {
             m_varIndex.emplace(var.first, static_cast<int>(m_varNames.size()));
             m_varNames.push_back(var.first);
@@ -872,6 +900,12 @@ public:
         }
         for (size_t c = 0; c < constraints.size(); ++c) {
             const std::string& text = constraints[c];
+            m_firsts.emplace_back(m_nodes.size(), m_roots.size());
+            if (fromp && c < fromp->m_texts.size() && fromp->m_texts[c] == text) {
+                copy(*fromp, c);
+                if (c < nhard) m_nhard = m_roots.size();
+                continue;
+            }
             m_textp = &text;
             m_pos = 0;
             const int root = term();
@@ -902,6 +936,7 @@ public:
                 addCone(root);
             }
         }
+        m_texts = std::move(constraints);
         m_ok = true;
     }
 
@@ -1018,6 +1053,7 @@ public:
     }
     // Whether the term reads the variable
     bool reads(int n, int var) const {
+        if (!(m_reads[n] & (1ULL << (var % 64)))) return false;
         const VlNativeNode& node = m_nodes[n];
         if (node.m_op == VlNativeOp::VAR) return node.m_value == static_cast<uint64_t>(var);
         for (const int arg : node.m_args) {
@@ -1030,8 +1066,8 @@ public:
     VlNativeIntervals allowed(int n, int var, const std::vector<uint64_t>& values) const {
         const VlNativeNode& node = m_nodes[n];
         const uint64_t all = vlNativeMask(m_varWidths[var]);
-        const VlNativeIntervals full{{0, all}};
-        if (!reads(n, var)) return values[n] ? full : VlNativeIntervals{};
+        const auto full = [all] { return VlNativeIntervals{{0, all}}; };  // Built if taken
+        if (!reads(n, var)) return values[n] ? full() : VlNativeIntervals{};
         const int a = node.m_args[0];
         const int b = node.m_args[1];
         // Boolean, or as emitted, bitwise on single bits
@@ -1042,7 +1078,7 @@ public:
             return unite(allowed(a, var, values), allowed(b, var, values));
         }
         if (node.m_op == VlNativeOp::IMPLIES && !reads(a, var)) {
-            return values[a] ? allowed(b, var, values) : full;
+            return values[a] ? allowed(b, var, values) : full();
         }
         if (node.m_op == VlNativeOp::ITE && !reads(a, var)) {
             return allowed(values[a] ? b : node.m_args[2], var, values);
@@ -1051,7 +1087,7 @@ public:
         if (op < static_cast<int>(VlNativeOp::EQ) || node.m_op == VlNativeOp::DISTINCT
             || (op > static_cast<int>(VlNativeOp::EQ) && op < static_cast<int>(VlNativeOp::ULT))
             || op > static_cast<int>(VlNativeOp::SGE)) {
-            return full;
+            return full();
         }
         // Compare of the variable, maybe zero extended, with a term not reading it
         int lhs = a;
@@ -1083,7 +1119,7 @@ public:
             std::swap(lhs, rhs);
             swapped = true;
         }
-        if (!isOffsetVar(lhs) || reads(rhs, var)) return full;
+        if (!isOffsetVar(lhs) || reads(rhs, var)) return full();
         const int cmpWidth = m_nodes[lhs].m_width;
         const bool zext = m_nodes[lhs].m_op != VlNativeOp::VAR;
         const uint64_t c = values[rhs];
@@ -1103,7 +1139,7 @@ public:
         }
         // Signed compares are taken on the variable's own width, so not through an extension
         const bool isSigned = cmp >= VlNativeOp::SLT;
-        if (isSigned && zext) return full;
+        if (isSigned && zext) return full();
         // As an unsigned range of values of the compared width, [lo, hi]
         uint64_t lo = 0;
         uint64_t hi = vlNativeMask(cmpWidth);
@@ -1129,7 +1165,7 @@ public:
         // does, then within the variable's own width. Only those not wrapping the sum around
         // where there are some, as wrapped ones are rarely meant, and need not all be allowed
         const uint64_t cmpMask = vlNativeMask(cmpWidth);
-        if (hi - lo == cmpMask) return full;
+        if (hi - lo == cmpMask) return full();
         const uint64_t shift = (minus ? offset : 0 - offset) & cmpMask;
         const uint64_t from = (lo + shift) & cmpMask;
         const uint64_t to = (hi + shift) & cmpMask;
@@ -1536,6 +1572,19 @@ public:
         , m_known(prog.m_varWidths.size(), {0, 0}) {
         for (const int width : prog.m_varWidths) m_bounds.emplace_back(0, vlNativeMask(width));
     }
+    // As constructed, keeping the storage
+    void reset() {
+        for (size_t v = 0; v < m_bounds.size(); ++v) {
+            m_bounds[v] = {0, vlNativeMask(m_prog.m_varWidths[v])};
+            m_origins[v] = NATIVE_NO_ORIGIN;
+            m_varRoots[v].clear();
+            m_known[v] = {0, 0};
+        }
+        m_trail.clear();
+        m_culprits.clear();
+        std::fill(m_queued.begin(), m_queued.end(), false);
+        std::fill(m_active.begin(), m_active.end(), false);
+    }
     // A variable's bound before propagation, kept to the bits constraints fix; false if empty
     bool initial(int v, uint64_t mask, uint64_t value, const Interval& iv) {
         m_known[v] = {mask, value};
@@ -1719,6 +1768,8 @@ static uint64_t vlNativeCount(const VlNativeIntervals& intervals) {
 // Parsed constraint sets, by their text; accessed under the solver session's mutex
 static std::unordered_map<size_t, std::shared_ptr<const VlNativeProgram>> s_nativePrograms;
 static size_t s_nativeCachedNodes = 0;  // Their nodes
+// Per layout of variables and constraints, the last of them parsed
+static std::unordered_map<size_t, std::shared_ptr<const VlNativeProgram>> s_nativeLasts;
 // Per layout of variables and constraints, the repairs of each soft constraint failed in a row,
 // so one that keeps failing, as a dist pick the hard constraints exclude, is mostly not tried
 struct VlNativeSoftRecord final {
@@ -1804,19 +1855,25 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
     mix(std::to_string(m_softConstraints.size()));
     const size_t layout = key;  // Of the variables and how many constraints, alike across calls
     for (const std::string& constraint : constraints) mix(constraint);
-    // State values in the text, as dist picks are, can make each call's set a new one
+    // State values in the text, as dist picks are, can make each call's set a new one, which
+    // then takes what has not changed from the last one of the layout
     std::shared_ptr<const VlNativeProgram> progp;
     const auto it = s_nativePrograms.find(key);
     if (it != s_nativePrograms.end()) {
         progp = it->second;
     } else {
-        progp = std::make_shared<const VlNativeProgram>(vars, constraints, nhard);
+        const auto lastIt = s_nativeLasts.find(layout);
+        progp = std::make_shared<const VlNativeProgram>(
+            vars, std::move(constraints), nhard,
+            lastIt == s_nativeLasts.end() ? nullptr : lastIt->second.get());
         s_nativeCachedNodes += progp->m_nodes.size();
         if (s_nativeCachedNodes > NATIVE_CACHED_NODES) {
             s_nativePrograms.clear();
+            s_nativeLasts.clear();
             s_nativeCachedNodes = progp->m_nodes.size();
         }
         s_nativePrograms.emplace(key, progp);
+        if (progp->m_ok) s_nativeLasts[layout] = progp;
     }
     const VlNativeProgram& prog = *progp;
     if (!prog.m_ok) return nativeTrace("unsupported term near: " + prog.m_failure);
@@ -1958,71 +2015,81 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
         return values[prog.m_roots[c]] != 0;
     };
     std::string deepest;  // Variable a failed search got stuck before
+    using Completes = std::vector<std::vector<int>>;
+    using Narrows = std::vector<std::vector<std::pair<int, int>>>;
+    std::vector<uint64_t> knownMasks(nvars, 0);  // Per variable, its bits constraints fix
+    std::vector<uint64_t> knownValues(nvars, 0);  // And their values
+    // A constraint checked once the variable last in the order it reads is assigned, as one it
+    // completes; narrowing the one before, as one leaving it that variable; and if it reads only
+    // that one, narrowing its domain. False if it cannot hold
+    const auto place = [&](int c, Completes& completes, Narrows& narrows,
+                           std::vector<VlNativeIntervals>& domains) {
+        const std::vector<int>& cvars = prog.m_rootVars[c];
+        if (cvars.empty()) return holds(c);
+        int last = cvars[0];
+        int before = -1;  // Assigned just before the last one
+        for (const int v : cvars) {
+            if (position[v] > position[last]) {
+                before = last;
+                last = v;
+            } else if (v != last && (before < 0 || position[v] > position[before])) {
+                before = v;
+            }
+        }
+        completes[last].push_back(c);
+        if (before >= 0) narrows[before].emplace_back(c, last);
+        if (cvars.size() > 1) return true;
+        if (c < static_cast<int>(prog.m_nhard)
+            && !prog.fixedBits(prog.m_roots[c], last, knownMasks[last], knownValues[last])) {
+            return false;
+        }
+        prog.eval(prog.m_cones[c], varValues, values);
+        domains[last] = VlNativeProgram::intersect(domains[last],
+                                                   prog.allowed(prog.m_roots[c], last, values));
+        return !domains[last].empty();
+    };
+    // Placed once for every search, the hard constraints, first in each variable's lists
+    Completes hardCompletes(nvars);
+    Narrows hardNarrows(nvars);
+    std::vector<VlNativeIntervals> hardDomains(nvars);  // Per variable, its own values
+    for (int v = 0; v < nvars; ++v) {
+        if (frozen[v]) {
+            const uint64_t value = readVarValueU64(datas[v], vars[v].second);
+            hardDomains[v] = {{value, value}};
+        } else {
+            hardDomains[v] = {{0, vlNativeMask(vars[v].second)}};
+        }
+    }
+    bool hardOk = true;
+    for (size_t c = 0; c < prog.m_nhard && hardOk; ++c) {
+        hardOk = place(static_cast<int>(c), hardCompletes, hardNarrows, hardDomains);
+    }
     // Solve with the soft constraints that are on, and if prefer, the values that meet the
     // others tried first, within the budget of value choices, starting from the values seeded if
     // any, searching the one group given or else all; true if solved
     const int fullBudget = NATIVE_BUDGET + NATIVE_BUDGET_PER_VAR * nvars;
+    // Bounds of every variable, narrowed through the constraints as values are assigned
+    VlNativeBounds bounds{prog};
     const auto solve = [&](const std::vector<bool>& softOn, bool prefer, int& budget,
                            const std::vector<uint64_t>* seedp, int group) {
+        if (!hardOk) return false;
         const size_t nconstraints = prog.m_roots.size();
-        // Per variable, the constraints it completes in the order, the soft ones preferred,
-        // those it leaves with one variable to assign, with that variable, and its own domain
-        std::vector<std::vector<int>> completes(nvars);
+        // As the hard ones, the soft constraints on, and per variable, the others preferred
+        Completes completes(nvars);
+        Narrows narrows(nvars);
+        std::vector<VlNativeIntervals> domains = hardDomains;
         std::vector<std::vector<int>> prefers(nvars);
-        std::vector<std::vector<std::pair<int, int>>> narrows(nvars);
-        std::vector<uint64_t> knownMasks(nvars, 0);  // Per variable, its bits constraints fix
-        std::vector<uint64_t> knownValues(nvars, 0);  // And their values
-        std::vector<VlNativeIntervals> domains(nvars);
-        for (int v = 0; v < nvars; ++v) {
-            if (frozen[v]) {
-                const uint64_t value = readVarValueU64(datas[v], vars[v].second);
-                domains[v] = {{value, value}};
-            } else {
-                domains[v] = {{0, vlNativeMask(vars[v].second)}};
-            }
-        }
-        for (size_t c = 0; c < nconstraints; ++c) {
-            const bool preferred = c >= prog.m_nhard && !softOn[c - prog.m_nhard];
-            if (preferred && !prefer) continue;
+        for (size_t c = prog.m_nhard; c < nconstraints; ++c) {
             const std::vector<int>& cvars = prog.m_rootVars[c];
-            if (preferred) {
-                if (!cvars.empty()) {
-                    prefers[*std::max_element(cvars.begin(), cvars.end(), [&](int a, int b) {
-                        return position[a] < position[b];
-                    })].push_back(static_cast<int>(c));
-                }
-                continue;
-            }
-            if (cvars.empty()) {
-                if (!holds(static_cast<int>(c))) return false;
-                continue;
-            }
-            int last = cvars[0];
-            int before = -1;  // Assigned just before the last one
-            for (const int v : cvars) {
-                if (position[v] > position[last]) {
-                    before = last;
-                    last = v;
-                } else if (v != last && (before < 0 || position[v] > position[before])) {
-                    before = v;
-                }
-            }
-            completes[last].push_back(static_cast<int>(c));
-            if (before >= 0) narrows[before].emplace_back(static_cast<int>(c), last);
-            if (cvars.size() == 1) {
-                if (c < prog.m_nhard
-                    && !prog.fixedBits(prog.m_roots[c], last, knownMasks[last],
-                                       knownValues[last])) {
-                    return false;
-                }
-                prog.eval(prog.m_cones[c], varValues, values);
-                domains[last] = VlNativeProgram::intersect(
-                    domains[last], prog.allowed(prog.m_roots[c], last, values));
-                if (domains[last].empty()) return false;
+            if (softOn[c - prog.m_nhard]) {
+                if (!place(static_cast<int>(c), completes, narrows, domains)) return false;
+            } else if (prefer && !cvars.empty()) {
+                prefers[*std::max_element(cvars.begin(), cvars.end(), [&](int a, int b) {
+                    return position[a] < position[b];
+                })].push_back(static_cast<int>(c));
             }
         }
-        // Bounds of every variable, narrowed through the constraints as values are assigned
-        VlNativeBounds bounds{prog};
+        bounds.reset();
         for (size_t c = 0; c < nconstraints; ++c) {
             if (c < prog.m_nhard || softOn[c - prog.m_nhard]) {
                 bounds.addConstraint(static_cast<int>(c));
@@ -2063,20 +2130,25 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
         // A value of a variable is kept only if the constraints it completes hold, and those
         // it leaves with one variable to assign still allow that variable some value
         const auto consistent = [&](int v, int level) {
-            for (const int c : completes[v]) {
-                if (!holds(c)) {
-                    conflict(level, c);
-                    return false;
+            for (const Completes* const csp : {&hardCompletes, &completes}) {
+                for (const int c : (*csp)[v]) {
+                    if (!holds(c)) {
+                        conflict(level, c);
+                        return false;
+                    }
                 }
             }
-            for (const auto& cu : narrows[v]) {
-                prog.eval(prog.m_cones[cu.first], varValues, values);
-                const auto& bound = bounds.bound(cu.second);
-                if (!VlNativeProgram::meet(domains[cu.second],
-                                           prog.allowed(prog.m_roots[cu.first], cu.second, values),
-                                           bound.first, bound.second)) {
-                    conflict(level, cu.first);
-                    return false;
+            for (const Narrows* const nsp : {&hardNarrows, &narrows}) {
+                for (const auto& cu : (*nsp)[v]) {
+                    prog.eval(prog.m_cones[cu.first], varValues, values);
+                    const auto& bound = bounds.bound(cu.second);
+                    if (!VlNativeProgram::meet(
+                            domains[cu.second],
+                            prog.allowed(prog.m_roots[cu.first], cu.second, values), bound.first,
+                            bound.second)) {
+                        conflict(level, cu.first);
+                        return false;
+                    }
                 }
             }
             return true;
