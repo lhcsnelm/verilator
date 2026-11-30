@@ -1881,6 +1881,11 @@ void V3Force::forceAndAssignAll(AstNetlist* nodep) {
             varp->clearForceable();
         }
     });
+    nodep->foreach([](AstVarRef* refp) {
+        if (refp->access().isRW() && refp->varp()->isForceableMatched()) {
+            refp->varp()->clearForceable();
+        }
+    });
     const VNUser3InUse user3InUse;
     ForceState::ForceHelperVarsByVar helperVars;
     ForceState::ProtectedVarRefSet permanentlyProtected;

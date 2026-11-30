@@ -16,7 +16,7 @@ test.compile(verilator_flags2=['--binary', 't/t_forceable_wildcard.vlt'])
 root_h = test.obj_dir + "/" + test.vm_prefix + "___024root.h"
 for name in ("sig", "arr", "pstruct"):
     test.file_grep(root_h, r'\bt__DOT__' + name + r'__VforceEn\b')
-for name in ("str", "reals", "PNAME", "PWIDTH"):
+for name in ("str", "reals", "PNAME", "PWIDTH", "refd"):
     test.file_grep_not(root_h, r'\bt__DOT__' + name + r'__VforceEn\b')
 
 test.execute()
