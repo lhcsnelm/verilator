@@ -239,8 +239,8 @@ class LinkCellsVisitor final : public VNVisitor {
     AstVar* m_varp = nullptr;  // Current variable
     bool m_fromBind = false;  // Visiting cells inserted by a bind directive
     bool m_inGenFor = false;  // Under a generate loop, so a cell may make several instances
-    // Binds to instances, with the module containing each, linked once all cells are linked
-    std::vector<std::pair<AstBind*, AstNodeModule*>> m_instBinds;
+    // Binds, with the module containing each, linked once it is known which modules are used
+    std::vector<std::pair<AstBind*, AstNodeModule*>> m_binds;
     int m_bindCloneNum = 0;  // Modules cloned so a bind targets only one of their instances
     VSymGraph m_mods;  // Symbol table of all module names
     std::unordered_map<string, AstPackage*> m_packages;  // Packages table
@@ -572,17 +572,74 @@ class LinkCellsVisitor final : public VNVisitor {
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
     }
 
-    void linkInstBinds(AstNetlist* nodep) {
-        // Bind to instances, which needs all cells in their scopes to be linked
-        if (m_instBinds.empty()) return;
+    bool isInstBind(const AstBind* nodep, const AstNodeModule* scopeModp) {
+        // A plain name is a module, else an instance in this scope (IEEE 1800-2023 23.11)
+        const AstParseRef* const targetp = VN_CAST(nodep->targetp(), ParseRef);
+        return nodep->instsp() || !targetp
+               || (!findModuleSym(targetp->name(), scopeModp->libname())
+                   && findBindPathItem(scopeModp->stmtsp(), targetp->name()));
+    }
+
+    void linkBind(AstBind* nodep, AstNodeModule* scopeModp) {
+        VL_RESTORER(m_modp);
+        m_modp = scopeModp;  // Reading the target looks in the library of the bind's module
+        if (isInstBind(nodep, scopeModp)) {
+            bindInstances(nodep, scopeModp);
+            return;
+        }
+        const string& name = VN_AS(nodep->targetp(), ParseRef)->name();
+        AstNodeModule* const modp = resolveModule(nodep, name, scopeModp->libname());
+        if (modp && !modp->verilatorLib()) {
+            bindCells(modp, nodep->cellsp()->unlinkFrBackWithNext());
+        }
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+    }
+
+    std::unordered_set<const V3GraphVertex*> usedModuleVertices() const {
+        // Modules under a top, which is a module nothing instantiates and not in a library
+        std::unordered_set<const V3GraphVertex*> used;
+        std::vector<const V3GraphVertex*> todo;
+        for (const V3GraphVertex& vtx : m_graph.vertices()) {
+            if (vtx.is<LinkCellsVertex>() && vtx.inEmpty()) todo.push_back(&vtx);
+        }
+        while (!todo.empty()) {
+            const V3GraphVertex* const vtxp = todo.back();
+            todo.pop_back();
+            if (!used.insert(vtxp).second) continue;
+            for (const V3GraphEdge& edge : vtxp->outEdges()) todo.push_back(edge.top());
+        }
+        return used;
+    }
+
+    void linkBinds(AstNetlist* nodep) {
+        // A bind applies only from a module that is used, or the compilation unit (IEEE
+        // 1800-2023 23.11). Binds to instances need all cells in their scopes linked.
         AstNode* lastModp = nodep->modulesp()->lastp();
-        // Linking bound cells may read modules, whose binds add to the list
-        for (size_t i = 0; i < m_instBinds.size(); ++i) {
-            bindInstances(m_instBinds[i].first, m_instBinds[i].second);
-            for (AstNode* modp = lastModp->nextp(); modp; modp = modp->nextp()) {
-                if (!modp->user1p()) iterate(modp);  // Read for bound cells, not yet linked
-                lastModp = modp;
+        for (bool progress = true; progress;) {
+            progress = false;
+            const std::unordered_set<const V3GraphVertex*> used = usedModuleVertices();
+            // Module binds first, so they also apply to modules cloned for instance binds.
+            // Linking bound cells may read modules, whose binds add to the list.
+            for (const bool instBinds : {false, true}) {
+                for (size_t i = 0; i < m_binds.size(); ++i) {
+                    AstBind* const bindp = m_binds[i].first;
+                    AstNodeModule* const scopeModp = m_binds[i].second;
+                    if (!bindp || isInstBind(bindp, scopeModp) != instBinds
+                        || !(VN_IS(scopeModp, Package) || used.count(vertex(scopeModp)))) {
+                        continue;
+                    }
+                    m_binds[i].first = nullptr;
+                    progress = true;
+                    linkBind(bindp, scopeModp);
+                    for (AstNode* modp = lastModp->nextp(); modp; modp = modp->nextp()) {
+                        if (!modp->user1p()) iterate(modp);  // Read for bound cells
+                        lastModp = modp;
+                    }
+                }
             }
+        }
+        for (const auto& pair : m_binds) {
+            if (pair.first) pushDeletep(pair.first);  // In a module that is not used
         }
     }
 
@@ -590,7 +647,7 @@ class LinkCellsVisitor final : public VNVisitor {
     void visit(AstNetlist* nodep) override {
         readModNames(nodep->modulesp());
         iterateChildren(nodep);
-        linkInstBinds(nodep);
+        linkBinds(nodep);
 
         // Replace instance module pointers based on config
         AstNodeModule* modp = nullptr;
@@ -770,23 +827,9 @@ class LinkCellsVisitor final : public VNVisitor {
     }
 
     void visit(AstBind* nodep) override {
-        // Bind: Has cells underneath that need to be put into the new
-        // module, and cells which need resolution
+        // Bind: its cells go into the modules it targets, once the used modules are known
         UINFO(4, "Link Bind: " << nodep);
-        const AstParseRef* const targetp = VN_CAST(nodep->targetp(), ParseRef);
-        // A plain name is a module, else an instance in this scope (IEEE 1800-2023 23.11)
-        if (nodep->instsp() || !targetp
-            || (!findModuleSym(targetp->name(), m_modp->libname())
-                && findBindPathItem(m_modp->stmtsp(), targetp->name()))) {
-            // Instances may be declared later, so bind once all cells are linked
-            m_instBinds.emplace_back(nodep->unlinkFrBack(), m_modp);
-            return;
-        }
-        AstNodeModule* const modp = resolveModule(nodep, targetp->name(), m_modp->libname());
-        if (modp && !modp->verilatorLib()) {
-            bindCells(modp, nodep->cellsp()->unlinkFrBackWithNext());
-        }
-        VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
+        m_binds.emplace_back(nodep->unlinkFrBack(), m_modp);
     }
 
     void visit(AstGenIf* nodep) override {
