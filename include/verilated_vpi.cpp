@@ -3753,9 +3753,9 @@ void vpi_get_value(vpiHandle object, p_vpi_value valuep) {
         // LCOV_EXCL_START - Cannot test, since getForceControlSignals can only fail when a
         // Verilation time error causes force control signals to be missing
         // NOLINTNEXTLINE(readability-simplify-boolean-expr);
-        if (VL_UNLIKELY((errorOccurred && getForceControlSignalsError.level >= vpiError)
-                        || (baseSignalVop->storageVarp()->isForceable()
-                            && (!forceReadSignalVop)))) {
+        if (VL_UNLIKELY(
+                (errorOccurred && getForceControlSignalsError.level >= vpiError)
+                || (baseSignalVop->storageVarp()->isForceable() && (!forceReadSignalVop)))) {
 
             // Check if getForceControlSignals provided any additional error info
             const bool gotErrorMessage = vpi_chk_error(&getForceControlSignalsError);
