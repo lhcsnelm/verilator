@@ -1959,6 +1959,13 @@ public:
         const AstCFunc* const funcp = nodep->funcp();
         UASSERT_OBJ(funcp->isLoose() || funcp->dpiImportPrototype(), nodep,
                     "Cannot take address of non-loose method");
+        if (funcp->dpiImportPrototype()) {
+            // Called by name, as the C library may overload it (libc++ sin) or declare it with
+            // another compatible type
+            putns(nodep, "[](auto... vlArgs) { return " + funcNameProtect(funcp)
+                             + "(vlArgs...); }");
+            return;
+        }
         putns(nodep, "&");
         puts(funcNameProtect(funcp));
     }
