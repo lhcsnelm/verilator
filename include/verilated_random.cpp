@@ -1265,9 +1265,14 @@ class VlNativeBounds final {
     std::vector<Narrowed> m_trail;  // Variables narrowed
     std::vector<size_t> m_origins;  // Per variable, the trail entry of its bound
     std::vector<int> m_culprits;  // Constraints that narrowed in the last propagation, or failed
+    std::vector<int> m_queue;  // Constraints to revise, kept for its storage
     std::vector<Interval> m_fwd;  // Per node, its interval from its operands
     std::vector<Interval> m_target;  // Per node, the values the constraint allows it
     std::vector<std::vector<int>> m_varRoots;  // Per variable, the constraints reading it
+    // Per constraint, the trail position from which it holds throughout the bounds, or
+    // NATIVE_NO_ORIGIN; and those so, in that order, as undoing past it forgets it
+    std::vector<size_t> m_holdsFrom;
+    std::vector<int> m_holding;
     std::vector<bool> m_queued;  // Per constraint
     std::vector<bool> m_active;  // Per constraint, whether added
     std::vector<std::pair<uint64_t, uint64_t>> m_known;  // Per variable, bits fixed, values
@@ -1567,6 +1572,7 @@ public:
         , m_fwd(prog.m_nodes.size())
         , m_target(prog.m_nodes.size())
         , m_varRoots(prog.m_varWidths.size())
+        , m_holdsFrom(prog.m_roots.size(), NATIVE_NO_ORIGIN)
         , m_queued(prog.m_roots.size(), false)
         , m_active(prog.m_roots.size(), false)
         , m_known(prog.m_varWidths.size(), {0, 0}) {
@@ -1582,6 +1588,8 @@ public:
         }
         m_trail.clear();
         m_culprits.clear();
+        std::fill(m_holdsFrom.begin(), m_holdsFrom.end(), NATIVE_NO_ORIGIN);
+        m_holding.clear();
         std::fill(m_queued.begin(), m_queued.end(), false);
         std::fill(m_active.begin(), m_active.end(), false);
     }
@@ -1605,6 +1613,10 @@ public:
             m_origins[narrowed.m_var] = narrowed.m_priorOrigin;
             m_trail.pop_back();
         }
+        while (!m_holding.empty() && m_holdsFrom[m_holding.back()] > mark) {
+            m_holdsFrom[m_holding.back()] = NATIVE_NO_ORIGIN;
+            m_holding.pop_back();
+        }
     }
     // The trail position where the variable's bound was last narrowed, or NATIVE_NO_ORIGIN
     size_t origin(int v) const { return m_origins[v]; }
@@ -1612,13 +1624,13 @@ public:
     const std::vector<int>& culprits() const { return m_culprits; }
     // Narrow a variable and propagate; false on a wipe-out, the constraint at fault in failr
     bool narrow(int v, const Interval& iv, int& failr) {
-        std::vector<int> queue;
+        m_queue.clear();
         m_culprits.clear();
-        if (!setBound(v, iv, queue)) {
+        if (!setBound(v, iv, m_queue)) {
             failr = -1;
             return false;
         }
-        return run(queue, failr);
+        return run(m_queue, failr);
     }
     // Propagate through all the constraints added
     bool start(int& failr) {
@@ -1688,12 +1700,18 @@ private:
         return true;
     }
     bool revise(int c, std::vector<int>& queue) {
+        if (m_holdsFrom[c] != NATIVE_NO_ORIGIN) return true;  // Narrowing none
         const std::vector<int>& cone = m_prog.m_cones[c];
         for (const int n : cone) {
             m_fwd[n] = forward(n);
             m_target[n] = m_fwd[n];
         }
         const int root = m_prog.m_roots[c];
+        if (isOne(m_fwd[root], 1)) {  // Holding throughout the bounds, which only narrow
+            m_holdsFrom[c] = m_trail.size();
+            m_holding.push_back(c);
+            return true;
+        }
         m_target[root] = meet(m_target[root], {1, 1});
         for (size_t i = cone.size(); i-- > 0;) {
             const int n = cone[i];
@@ -2158,6 +2176,7 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
         // on its other conflicts.
         std::vector<std::vector<uint64_t>> candidates(nvars);
         std::vector<std::vector<uint64_t>> preferreds(nvars);  // Those meeting its preferences
+        std::vector<bool> deferred(nvars);  // Per variable, its lists not yet made
         const auto preferred
             = [&](int v) { return std::all_of(prefers[v].begin(), prefers[v].end(), holds); };
         // Assign the value, narrowing the bounds through the constraints; false on a conflict
@@ -2244,8 +2263,8 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
                     return probed;
                 };
                 if (narrow) {
-                    if (entering) {
-                        // Every value the variable's constraints allow, then one at random
+                    // Every value the variable's constraints allow, then one at random
+                    const auto list = [&] {
                         candidates[v].clear();
                         preferreds[v].clear();
                         for (const auto& iv : bounded) {
@@ -2258,6 +2277,29 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
                                 if (x == iv.second) break;
                             }
                         }
+                    };
+                    if (entering) {
+                        // A saved value allowed and preferred is taken first, so the others are
+                        // listed only if it fails, or when the search comes back
+                        deferred[v] = false;
+                        const uint64_t x = saved[v];
+                        if (hasSaved[v] && vlNativeContains(bounded, x)
+                            && ((x ^ knownValues[v]) & knownMasks[v]) == 0) {
+                            varValues[v] = x;
+                            if (consistent(v, level) && preferred(v)) {
+                                deferred[v] = true;
+                                found = assign(v, level, x);
+                            }
+                        }
+                        if (!deferred[v]) list();
+                    }
+                    if (deferred[v] && !found) {
+                        deferred[v] = false;
+                        list();
+                        std::vector<uint64_t>& xs = preferreds[v];
+                        const auto it = std::find(xs.begin(), xs.end(), saved[v]);
+                        *it = xs.back();
+                        xs.pop_back();
                     }
                     for (std::vector<uint64_t>* const xsp : {&preferreds[v], &candidates[v]}) {
                         std::vector<uint64_t>& xs = *xsp;
