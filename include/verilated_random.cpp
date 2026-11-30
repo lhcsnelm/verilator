@@ -2085,10 +2085,11 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
         readingCones[c].clear();
         for (const int n : prog.m_cones[c]) {
             const VlNativeNode& node = prog.m_nodes[n];
-            readsListed[n] = node.m_op == VlNativeOp::VAR
-                                 ? node.m_value == static_cast<uint64_t>(v)
-                                 : std::any_of(std::begin(node.m_args), std::end(node.m_args),
-                                               [&](int arg) { return arg >= 0 && readsListed[arg]; });
+            readsListed[n]
+                = node.m_op == VlNativeOp::VAR
+                      ? node.m_value == static_cast<uint64_t>(v)
+                      : std::any_of(std::begin(node.m_args), std::end(node.m_args),
+                                    [&](int arg) { return arg >= 0 && readsListed[arg]; });
             if (readsListed[n]) readingCones[c].push_back(n);
         }
     };
