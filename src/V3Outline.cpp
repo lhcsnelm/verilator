@@ -1,6 +1,6 @@
 // -*- mode: C++; c-file-style: "cc-mode" -*-
 //*************************************************************************
-// DESCRIPTION: Verilator: Outline parts of large coroutines into sub-functions
+// DESCRIPTION: Verilator: Outline parts of large coroutines and methods into sub-functions
 //
 // Code available from: https://verilator.org
 //
@@ -22,18 +22,23 @@
 // large as the whole process. This pass moves parts of such statements into sub-functions,
 // until each is no larger than --output-split-cfuncs.
 //
-// For each coroutine:
+// A method of a class is not split by V3Sched at all, and a C++ compiler does not get through
+// one of millions of lines, as the one setting up a constraint block of 100,000 lines is. So
+// this pass takes large methods too, and moves top level statements as well.
+//
+// For each coroutine and each method of a class:
 //  1. Analysis: one traversal records the size of each statement in nodes, and whether it can
 //     move into another function: it cannot if it jumps out of itself, or tests the condition
 //     of a loop around it.
-//  2. Decision: for each top level statement larger than the limit, take the statement lists
-//     directly under it. Their statements larger than the limit stay in place, and the same
-//     is done in each of them first. The consecutive movable statements in between form runs.
-//     Starting with the largest run, runs are cut into groups no larger than the limit to
-//     move, until the statement is within the limit. Moved statements are within the limit,
-//     so groups never nest, and new functions need no further splitting.
+//  2. Decision: take the function's statement list if it is larger than the limit, and then
+//     of each statement taken that is larger than the limit, the statement lists directly
+//     under it. Such statements stay in place, and the same is done in each of them first.
+//     The consecutive movable statements in between form runs. Starting with the largest
+//     run, runs are cut into groups no larger than the limit to move, until what holds the
+//     lists is within the limit. Moved statements are within the limit, so groups never
+//     nest, and new functions need no further splitting.
 //  3. Rewrite: each group moves into a new function, called in its place, with co_await if it
-//     suspends. Local variables of the coroutine that the group references are passed by
+//     suspends. Local variables of the function that the group references are passed by
 //     reference. This runs before V3Localize, while most variables are module variables, so
 //     only the arguments and locals of tasks that are not inlined need passing.
 //
@@ -56,7 +61,7 @@
 VL_DEFINE_DEBUG_FUNCTIONS;
 
 //######################################################################
-// Pass to a new function the local variables of the coroutine that its statements reference
+// Pass to a new function the local variables of the function that its statements reference
 
 class OutlineArgsVisitor final : public VNVisitor {
     // STATE
@@ -113,17 +118,17 @@ public:
 };
 
 //######################################################################
-// Outline parts of large coroutines
+// Outline parts of large coroutines and methods
 
 class OutlineVisitor final : public VNVisitor {
     // NODE STATE
-    //  AstNodeStmt::user1p()  -> StmtInfo. Analysis of statement in the current coroutine
+    //  AstNodeStmt::user1p()  -> StmtInfo. Analysis of statement in the current function
     const VNUser1InUse m_user1InUse;
 
     // TYPES
     struct StmtInfo final {
         size_t m_size = 0;  // Number of nodes in the statement
-        int m_depth = 0;  // Nesting depth of the statement in the coroutine
+        int m_depth = 0;  // Nesting depth of the statement in the function
         bool m_movable = false;  // Can move into another function
     };
     struct StmtRange final {
@@ -135,8 +140,8 @@ class OutlineVisitor final : public VNVisitor {
     // STATE
     VNUser1Allocator<AstNodeStmt, StmtInfo> m_info;
     const size_t m_limit = static_cast<size_t>(v3Global.opt.outputSplitCFuncs());
-    AstCFunc* m_funcp = nullptr;  // Current coroutine
-    size_t m_funcNum = 0;  // Number of functions outlined from the current coroutine
+    AstCFunc* m_funcp = nullptr;  // Current function
+    size_t m_funcNum = 0;  // Number of functions outlined from the current function
     std::vector<StmtRange> m_groups;  // Statements to move, each group into a new function
     size_t m_count = 0;  // Number of nodes analyzed
     int m_depth = 0;  // Nesting depth of the statement being analyzed
@@ -177,7 +182,6 @@ class OutlineVisitor final : public VNVisitor {
     }
     // Choose statements under 'stmtp' to move until it is within the limit, return its size left
     size_t reduce(AstNodeStmt* stmtp) {
-        size_t size = m_info(stmtp).m_size;
         std::vector<AstNode*> listps;  // Statement lists directly under 'stmtp'
         if (AstIf* const ifp = VN_CAST(stmtp, If)) {
             listps = {ifp->thensp(), ifp->elsesp()};
@@ -186,6 +190,11 @@ class OutlineVisitor final : public VNVisitor {
         } else if (AstJumpBlock* const blockp = VN_CAST(stmtp, JumpBlock)) {
             listps = {blockp->stmtsp()};
         }
+        return reduce(listps, m_info(stmtp).m_size);
+    }
+    // Choose statements of 'listps' to move until 'size', that of the statement or function
+    // they are directly under, is within the limit; return the size left
+    size_t reduce(const std::vector<AstNode*>& listps, size_t size) {
         std::vector<StmtRange> runs;  // Runs of movable statements no larger than the limit
         std::vector<AstNodeStmt*> largeps;  // Statements larger than the limit
         for (AstNode* const listp : listps) {
@@ -239,7 +248,7 @@ class OutlineVisitor final : public VNVisitor {
         subFuncp->addStmtsp(firstp);
         AstCCall* const callp = new AstCCall{flp, subFuncp};
         callp->dtypeSetVoid();
-        if (VN_IS(scopep->modp(), Class)) {
+        if (m_funcp->argTypes() == EmitCUtil::symClassVar()) {  // Passed on, where it has it
             subFuncp->argTypes(EmitCUtil::symClassVar());
             callp->argTypes("vlSymsp");
         }
@@ -263,10 +272,7 @@ class OutlineVisitor final : public VNVisitor {
         m_count = 0;
         m_targetDepth = std::numeric_limits<int>::max();
         iterateAndNextNull(funcp->stmtsp());
-        for (AstNode* const nodep : funcp->stmtspList()) {
-            AstNodeStmt* const stmtp = VN_CAST(nodep, NodeStmt);  // Else a declaration
-            if (stmtp && m_info(stmtp).m_size > m_limit) reduce(stmtp);
-        }
+        reduce({funcp->stmtsp()}, m_count);
         for (const StmtRange& group : m_groups) outline(group.m_firstp, group.m_lastp);
         m_groups.clear();
     }
@@ -275,7 +281,7 @@ class OutlineVisitor final : public VNVisitor {
     void visit(AstNodeStmt* nodep) override { analyze(nodep, std::numeric_limits<int>::max()); }
     void visit(AstJumpGo* nodep) override { analyze(nodep, m_info(nodep->blockp()).m_depth); }
     void visit(AstLoopTest* nodep) override { analyze(nodep, m_info(nodep->loopp()).m_depth); }
-    // Returns from the coroutine, so no statement containing it can move
+    // Returns from the function, so no statement containing it can move
     void visit(AstFinishReturn* nodep) override { analyze(nodep, 0); }
     void visit(AstNode* nodep) override {
         ++m_count;
@@ -284,7 +290,7 @@ class OutlineVisitor final : public VNVisitor {
 
     // CONSTRUCTORS
     explicit OutlineVisitor(AstNetlist* netlistp) {
-        // Gather the coroutines first, as outlining adds functions
+        // Gather the functions first, as outlining adds functions
         std::vector<AstCFunc*> funcps;
         for (AstNodeModule* const modp : netlistp->modulespList()) {
             for (AstNode* const nodep : modp->stmtspList()) {
@@ -293,7 +299,7 @@ class OutlineVisitor final : public VNVisitor {
                 if (!scopep) continue;
                 for (AstNode* const blockp : scopep->blockspList()) {
                     AstCFunc* const funcp = VN_AS(blockp, CFunc);
-                    if (funcp->isCoroutine()) funcps.push_back(funcp);
+                    if (funcp->isCoroutine() || VN_IS(modp, Class)) funcps.push_back(funcp);
                 }
             }
         }
