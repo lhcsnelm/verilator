@@ -4239,6 +4239,8 @@ void VerilatedImp::versionDump() VL_MT_SAFE {
 //===========================================================================
 // VerilatedEvalLoop:: Methods
 
+thread_local bool VerilatedEvalLoop::t_processResumed = false;
+
 void VerilatedEvalLoop::didNotConverge(const char* namep,
                                        void (VerilatedModel::*dumpTriggersp)()) {
     if (dumpTriggersp) (m_model.*dumpTriggersp)();
@@ -4303,6 +4305,11 @@ void VerilatedEvalLoop::evalImpl() {
             if VL_CONSTEXPR_CXX17 (Profiling) m_profilerp->sectionPush("loop nba");
             uint32_t nbaIterCount = 0;
             do {
+                // Only passes resuming no waiting process are limited, as a process may wait
+                // for the NBA region any number of times in a time step, as UVM's
+                // uvm_wait_for_nba_region does per sequence item
+                if (t_processResumed) nbaIterCount = 0;
+                t_processResumed = false;
                 checkConvergence(++nbaIterCount, "NBA", &VerilatedModel::dumpTriggersNba);
                 if VL_CONSTEXPR_CXX17 (Profiling) m_profilerp->sectionPush("loop inact");
                 // Not limited, as a process may delay by #0 any number of times in a time step

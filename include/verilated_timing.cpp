@@ -125,6 +125,7 @@ void VlDelayScheduler::resume() {
         m_queue.erase(m_queue.begin());
         handle.resume();
         resumed = true;
+        VerilatedEvalLoop::processResumed();
     }
 
     if (!resumed) {
@@ -191,6 +192,7 @@ void VlTriggerScheduler::resume(const char* eventDescription) {
         m_awaiting.clear();
         return;
     }
+    if (!m_toResume.empty()) VerilatedEvalLoop::processResumed();
     for (VlCoroutineHandle& coro : m_toResume) coro.resume();
     m_toResume.clear();
 }
@@ -333,6 +335,7 @@ void VlDynamicTriggerScheduler::resume() {
         m_triggeredWrites.clear();
         return;
     }
+    if (!m_triggered.empty()) VerilatedEvalLoop::processResumed();
     if (std::is_sorted(m_triggeredWrites.begin(), m_triggeredWrites.end())) {
         for (auto& coro : m_triggered) coro.resume();
     } else {

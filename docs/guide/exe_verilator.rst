@@ -303,7 +303,8 @@ Summary:
 
    Rarely needed. Specifies the maximum number of runtime iterations before
    creating a model failed to converge error. Defaults to 10000. Resuming
-   processes delayed by ``#0`` is not limited, as a process may do so any number
+   processes delayed by ``#0`` is not limited, and neither are NBA region
+   iterations that resume a waiting process, as a process may do so any number
    of times in a time step.
 
 .. option:: --coverage

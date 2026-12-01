@@ -433,6 +433,7 @@ class VerilatedEvalLoop final {
     // Where to record --prof-exec sections, or null if not profiling
     VlExecutionProfilerBase* m_profilerp = nullptr;
     bool m_profTopLevel = false;  // Top level model during profiling
+    static thread_local bool t_processResumed;  // A timing scheduler resumed a waiting process
 
 public:
     // CONSTRUCTORS
@@ -449,6 +450,8 @@ public:
             evalImpl<false>();
         }
     }
+    // Called by timing schedulers resuming waiting processes
+    static void processResumed() { t_processResumed = true; }
     // Set --prof-exec profiler
     void profiler(VlExecutionProfilerBase* profilerp, bool topLevel) {
         m_profilerp = profilerp;
