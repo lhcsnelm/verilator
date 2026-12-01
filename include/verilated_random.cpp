@@ -827,8 +827,8 @@ private:
                 && m_nodes[args[0]].m_op == VlNativeOp::CONST) {
                 const bool taken = m_nodes[args[0]].m_value;  // The first of the sides
                 if (!taken) skipTerm();
-                const int side = !taken && head == "=>" ? add(VlNativeOp::CONST, 1, -1, -1, -1, 1)
-                                                        : term();
+                const int side
+                    = !taken && head == "=>" ? add(VlNativeOp::CONST, 1, -1, -1, -1, 1) : term();
                 if (taken && head == "ite") skipTerm();
                 return side < 0 || token() != ")" ? -1 : side;
             }
