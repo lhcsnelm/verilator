@@ -462,6 +462,8 @@ private:
     // Evaluate a time step, recording --prof-exec sections iff 'Profiling'.
     template <bool Profiling>
     void evalImpl();
+    // Iterate the 'Settle' region until it converges
+    void settle();
     // Check the iteration convergence
     void checkConvergence(uint32_t iterCount, const char* namep,
                           void (VerilatedModel::*dumpTriggersp)() = nullptr) {
@@ -478,9 +480,6 @@ private:
 // clang-format off
 #ifndef VL_PRINTF
 # define VL_PRINTF printf  ///< Print ala printf, called from main thread; redefine if desired
-#endif
-#ifndef VL_VPRINTF
-# define VL_VPRINTF vprintf  ///< Print ala vprintf, called from main thread; redefine if desired
 #endif
 // clang-format on
 

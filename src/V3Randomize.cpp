@@ -949,7 +949,6 @@ class CaptureVisitor final : public VNVisitor {
     std::set<AstNode*> m_ignore;  // Nodes to ignore for capturing
     std::unordered_set<const AstVar*> m_constraintIterators;  // Enclosing foreach loop variables
     AstVar* m_thisp = nullptr;  // Variable for outer context's object, if necessary
-    bool m_staticContext = false;  // True when capturing from a static function context
     const bool m_randomizesThis;  // True for randomize() in class method
 
     // METHODS
@@ -961,6 +960,7 @@ class CaptureVisitor final : public VNVisitor {
             newVarp->fileline(fileline);
             newVarp->varType(VVarType::BLOCKTEMP);
             newVarp->funcLocal(true);
+            newVarp->funcReturn(false);
             newVarp->direction(VDirection::INPUT);
             newVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
             m_varCloneMap.emplace(varrefp->varp(), newVarp);
@@ -1021,10 +1021,9 @@ class CaptureVisitor final : public VNVisitor {
         if (varIsParam) return CaptureMode::CAP_VALUE;
         // Static var in function (will not be inlined, because it's in class)
         if (callerIsClass && varIsFuncLocal) return CaptureMode::CAP_VALUE;
-        // Static class members in static context don't need 'this' capture;
+        // Static class members don't need 'this' capture;
         // V3Class will move both the function and the member to __Vclpkg
-        if (m_staticContext && callerIsClass && varIsFieldOfCaller
-            && varRefp->varp()->lifetime().isStatic())
+        if (varIsFieldOfCaller && varRefp->varp()->lifetime().isStatic())
             return CaptureMode::CAP_NO;
         if (callerIsClass && varIsFieldOfCaller) return CaptureMode::CAP_THIS;
         // Static variable of a package or a different class (V3Width replaces AstMemberRef
@@ -1168,10 +1167,9 @@ class CaptureVisitor final : public VNVisitor {
 
 public:
     explicit CaptureVisitor(AstNode* const nodep, AstNodeModule* callerp, AstClass* const targetp,
-                            bool staticContext = false, bool randomizesThis = false)
+                            bool randomizesThis = false)
         : m_callerp{callerp}
         , m_targetp{targetp}
-        , m_staticContext{staticContext}
         , m_randomizesThis{randomizesThis} {
         iterateAndNextNull(nodep);
     }
@@ -2744,8 +2742,7 @@ class RandomizeVisitor final : public VNVisitor {
             if (basicStmtsp) randomizeFuncp->addStmtsp(basicStmtsp);
             if (withp) {
                 FileLine* const fl = nodep->fileline();
-                withCapturep = std::make_unique<CaptureVisitor>(withp->exprp(), m_modp, nullptr,
-                                                                inStaticContext);
+                withCapturep = std::make_unique<CaptureVisitor>(withp->exprp(), m_modp, nullptr);
                 withCapturep->addFunctionArguments(randomizeFuncp);
                 AstNodeExpr* const solverCallp = m_solverp->lowerStdRandomizeWith(
                     nodep, randomizeFuncp, withp->exprp()->unlinkFrBackWithNext(), stdrandp);
@@ -2832,8 +2829,7 @@ class RandomizeVisitor final : public VNVisitor {
 
         // Detach the expression and prepare variable copies
         // (randomize() in class method is a FuncRef, not a MethodCall)
-        const CaptureVisitor captured{withp->exprp(), m_modp, classp, false,
-                                      !VN_IS(nodep, MethodCall)};
+        const CaptureVisitor captured{withp->exprp(), m_modp, classp, !VN_IS(nodep, MethodCall)};
         // Add function arguments
         captured.addFunctionArguments(randomizeFuncp);
 

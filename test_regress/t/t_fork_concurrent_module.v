@@ -85,8 +85,9 @@ module t;
     automatic Seq seq = new;
     for (int i = 1; i <= 3; ++i) begin
       fork
+        // Declared in the fork, so initialized before its processes start
+        automatic int k = i;
         begin
-          automatic int k = i;
           automatic int l;
           #1;
           fork
@@ -95,7 +96,6 @@ module t;
           sum_block += l;
         end
         begin
-          automatic int k = i;
           int r;
           #1;
           times10(k, r);

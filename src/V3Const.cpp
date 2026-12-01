@@ -2577,7 +2577,10 @@ class ConstVisitor final : public VNVisitor {
                 nodep->addHereThisAsNext(asnp);
                 nodep->rhsp(new AstVarRef{rhsp->fileline(), tempPurep, VAccess::READ});
                 // Only the assignment of the temporary waits
-                if (waits) pushDeletep(nodep->timingControlp()->unlinkFrBack());
+                if (waits) {
+                    AstNode* const timingControlp = nodep->timingControlp();
+                    VL_DO_DANGLING(pushDeletep(timingControlp->unlinkFrBack()), timingControlp);
+                }
             } else if (need_temp) {
                 // The first time we constify, there may be the same variable on the LHS
                 // and RHS.  In that case, we must use temporaries, or {a,b}={b,a} will break.
@@ -2867,6 +2870,15 @@ class ConstVisitor final : public VNVisitor {
                     return true;
                 }
             }
+            const AstNodeDType* const srcDTypep = srcp->dtypep()->skipRefp();
+            if (VN_IS(srcDTypep, QueueDType) || VN_IS(srcDTypep, DynArrayDType)) {
+                // The leftmost bits of a dynamically sized source (IEEE 1800-2023 11.4.14.3)
+                const int width = dstDTypep->widthStream();
+                srcp = new AstCvtArrayToPacked{
+                    srcp->fileline(), srcp,
+                    srcp->findBitOrLogicDType(width, width, VSigning::UNSIGNED,
+                                              srcDTypep->subDTypep()->isFourstate())};
+            }
             const int sWidth = srcp->width();
             const int dWidth = dstp->width();
             if (VN_IS(dstDTypep, UnpackArrayDType)) {
@@ -2889,15 +2901,11 @@ class ConstVisitor final : public VNVisitor {
                     // Source narrower than destination: left-justify by shifting left.
                     // The right stream operator packs left-to-right, so remaining
                     // LSBs are zero-filled (IEEE 1800-2023 11.4.14.3).
-                    if (!VN_IS(srcp->dtypep()->skipRefp(), QueueDType)) {
-                        AstExtend* const extendp = new AstExtend{srcp->fileline(), srcp, dWidth};
-                        srcp = new AstShiftL{
-                            srcp->fileline(), extendp,
-                            new AstConst{srcp->fileline(), static_cast<uint32_t>(dWidth - sWidth)},
-                            dWidth};
-                    } else {  // if it is a queue we dont need do do a shiftL
-                        srcp = new AstExtend{srcp->fileline(), srcp};
-                    }
+                    AstExtend* const extendp = new AstExtend{srcp->fileline(), srcp, dWidth};
+                    srcp = new AstShiftL{
+                        srcp->fileline(), extendp,
+                        new AstConst{srcp->fileline(), static_cast<uint32_t>(dWidth - sWidth)},
+                        dWidth};
                 }
             }
             nodep->lhsp(dstp);
@@ -2920,7 +2928,9 @@ class ConstVisitor final : public VNVisitor {
                 srcp = packedp;
             } else if ((VN_IS(srcDTypep, QueueDType) || VN_IS(srcDTypep, DynArrayDType)
                         || VN_IS(srcDTypep, UnpackArrayDType))) {
-                if (VN_IS(dstDTypep, QueueDType) || VN_IS(dstDTypep, DynArrayDType)) {
+                const bool dynamicDst
+                    = VN_IS(dstDTypep, QueueDType) || VN_IS(dstDTypep, DynArrayDType);
+                if (dynamicDst || !VN_IS(srcDTypep, UnpackArrayDType)) {
                     int blockSize = 1;
                     if (const AstConst* const constp = VN_CAST(streamp->rhsp(), Const)) {
                         blockSize = constp->toSInt();
@@ -2943,14 +2953,21 @@ class ConstVisitor final : public VNVisitor {
                     if (const AstNodeDType* const elemDtp = srcDTypep->subDTypep()) {
                         srcElementBits = elemDtp->width();
                     }
+                    // A dynamically sized source is reversed before packing it left-justified,
+                    // as its width is not known
+                    AstNodeDType* const arrayDTypep
+                        = dynamicDst ? dstDTypep : srcp->dtypep()->skipRefp();
                     int dstElementBits = 0;
-                    if (const AstNodeDType* const elemDtp = dstDTypep->subDTypep()) {
+                    if (const AstNodeDType* const elemDtp = arrayDTypep->subDTypep()) {
                         dstElementBits = elemDtp->width();
                     }
                     streamp->unlinkFrBack();
                     srcp = new AstCvtArrayToArray{
-                        srcp->fileline(), srcp->unlinkFrBack(), dstDTypep,     true,
+                        srcp->fileline(), srcp->unlinkFrBack(), arrayDTypep,   true,
                         blockSize,        dstElementBits,       srcElementBits};
+                    if (!dynamicDst) {
+                        srcp = new AstCvtArrayToPacked{srcp->fileline(), srcp, dstDTypep};
+                    }
                     nodep->rhsp(srcp);
                     VL_DO_DANGLING(pushDeletep(streamp), streamp);
                 } else {
@@ -3685,7 +3702,9 @@ class ConstVisitor final : public VNVisitor {
             // Finally sort by edge, AFTER variable, as we want multiple edges for same var
             // adjacent. note the SenTree optimizer requires this order (more general first,
             // less general last)
-            return lhsp->edgeType() < rhsp->edgeType();
+            if (lhsp->edgeType() != rhsp->edgeType()) return lhsp->edgeType() < rhsp->edgeType();
+            // Unconditional terms before 'iff' terms, as the former subsume the latter
+            return !lhsp->condp() && rhsp->condp();
         }
     };
 
@@ -3732,6 +3751,11 @@ class ConstVisitor final : public VNVisitor {
                 if (!lSenp || !rSenp) continue;
 
                 if (lSenp->sameGateTree(rSenp)) {
+                    const AstNodeExpr* const lCondp = lItemp->condp();
+                    const AstNodeExpr* const rCondp = rItemp->condp();
+                    const bool sameCond
+                        = lCondp ? (rCondp && lCondp->sameGateTree(rCondp)) : !rCondp;
+                    if (!sameCond) continue;
                     // POSEDGE or NEGEDGE -> BOTHEDGE. (We've sorted POSEDGE, before NEGEDGE, so we
                     // do not need to test for the opposite orders.)
                     if (lItemp->edgeType() == VEdgeType::ET_POSEDGE
@@ -3740,7 +3764,6 @@ class ConstVisitor final : public VNVisitor {
                         lItemp->edgeType(VEdgeType::ET_BOTHEDGE);
                         rItemp->edgeType(VEdgeType::ET_BOTHEDGE);
                     }
-
                     // Remove identical expressions
                     if (lItemp->edgeType() == rItemp->edgeType()) {
                         VL_DO_DANGLING(pushDeletep(rItemp->unlinkFrBack()), rItemp);
@@ -3970,7 +3993,8 @@ class ConstVisitor final : public VNVisitor {
                 condp->unlinkFrBackWithNext();
                 elsesp->unlinkFrBackWithNext();
                 if (nodep->thensp()) {  // Must have been comment
-                    pushDeletep(nodep->thensp()->unlinkFrBackWithNext());
+                    AstNode* const thensp = nodep->thensp();
+                    VL_DO_DANGLING(pushDeletep(thensp->unlinkFrBackWithNext()), thensp);
                 }
                 nodep->condp(new AstLogNot{condp->fileline(),
                                            condp});  // LogNot, as C++ optimization also possible
@@ -4355,7 +4379,8 @@ class ConstVisitor final : public VNVisitor {
     void visit(AstJumpGo* nodep) override {
         // Any statements following the JumpGo (at this statement level) never execute, delete
         if (nodep->nextp() && canDeleteStatements()) {
-            pushDeletep(nodep->nextp()->unlinkFrBackWithNext());
+            AstNode* const nextp = nodep->nextp();
+            VL_DO_DANGLING(pushDeletep(nextp->unlinkFrBackWithNext()), nextp);
         }
 
         // JumpGo as last statement in target JumpBlock (including last in a last sub-list),

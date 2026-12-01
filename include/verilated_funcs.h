@@ -836,7 +836,7 @@ inline IData VL_REDXOR_2(IData r) VL_PURE {
 }
 inline IData VL_REDXOR_4(IData r) VL_PURE {
 #if defined(__GNUC__) && (__GNUC__ >= 4) && !defined(VL_NO_BUILTINS)
-    return __builtin_parityl(r);
+    return VL_BUILTIN_PARITYL(r);
 #else
     r = (r ^ (r >> 1));
     r = (r ^ (r >> 2));
@@ -845,7 +845,7 @@ inline IData VL_REDXOR_4(IData r) VL_PURE {
 }
 inline IData VL_REDXOR_8(IData r) VL_PURE {
 #if defined(__GNUC__) && (__GNUC__ >= 4) && !defined(VL_NO_BUILTINS)
-    return __builtin_parityl(r);
+    return VL_BUILTIN_PARITYL(r);
 #else
     r = (r ^ (r >> 1));
     r = (r ^ (r >> 2));
@@ -855,7 +855,7 @@ inline IData VL_REDXOR_8(IData r) VL_PURE {
 }
 inline IData VL_REDXOR_16(IData r) VL_PURE {
 #if defined(__GNUC__) && (__GNUC__ >= 4) && !defined(VL_NO_BUILTINS)
-    return __builtin_parityl(r);
+    return VL_BUILTIN_PARITYL(r);
 #else
     r = (r ^ (r >> 1));
     r = (r ^ (r >> 2));
@@ -866,7 +866,7 @@ inline IData VL_REDXOR_16(IData r) VL_PURE {
 }
 inline IData VL_REDXOR_32(IData r) VL_PURE {
 #if defined(__GNUC__) && (__GNUC__ >= 4) && !defined(VL_NO_BUILTINS)
-    return __builtin_parityl(r);
+    return VL_BUILTIN_PARITYL(r);
 #else
     r = (r ^ (r >> 1));
     r = (r ^ (r >> 2));
@@ -878,7 +878,7 @@ inline IData VL_REDXOR_32(IData r) VL_PURE {
 }
 inline IData VL_REDXOR_64(QData r) VL_PURE {
 #if defined(__GNUC__) && (__GNUC__ >= 4) && !defined(VL_NO_BUILTINS)
-    return __builtin_parityll(r);
+    return VL_BUILTIN_PARITYLL(r);
 #else
     r = (r ^ (r >> 1));
     r = (r ^ (r >> 2));
@@ -898,7 +898,7 @@ inline IData VL_REDXOR_W(int words, WDataInP const lwp) VL_PURE {
 // EMIT_RULE: VL_COUNTONES_II:  oclean = false; lhs clean
 inline IData VL_COUNTONES_I(IData lhs) VL_PURE {
 #if (defined(__GNUC__) || defined(__clang__)) && !defined(VL_NO_BUILTINS)
-    return static_cast<IData>(__builtin_popcount(lhs));
+    return static_cast<IData>(VL_BUILTIN_POPCOUNT(lhs));
 #else
     IData r = lhs - ((lhs >> 1) & 033333333333) - ((lhs >> 2) & 011111111111);
     r = (r + (r >> 3)) & 030707070707;
@@ -909,7 +909,7 @@ inline IData VL_COUNTONES_I(IData lhs) VL_PURE {
 }
 inline IData VL_COUNTONES_Q(QData lhs) VL_PURE {
 #if (defined(__GNUC__) || defined(__clang__)) && !defined(VL_NO_BUILTINS)
-    return static_cast<IData>(__builtin_popcountll(lhs));
+    return static_cast<IData>(VL_BUILTIN_POPCOUNTLL(lhs));
 #else
     return VL_COUNTONES_I(static_cast<IData>(lhs)) + VL_COUNTONES_I(static_cast<IData>(lhs >> 32));
 #endif
@@ -939,9 +939,8 @@ inline IData VL_COUNTBITS_Q(int lbits, QData lhs, IData ctrl0, IData ctrl1, IDat
 inline IData VL_COUNTBITS_W(int lbits, int words, WDataInP const lwp, IData ctrl0, IData ctrl1,
                             IData ctrl2) VL_MT_SAFE {
     EData r = 0;
-    IData wordLbits = 32;
     for (int i = 0; i < words; ++i) {
-        if (i == words - 1) wordLbits = VL_BITBIT_I(lbits);
+        const IData wordLbits = (i == words - 1) ? lbits - i * VL_EDATASIZE : VL_EDATASIZE;
         r += VL_COUNTBITS_E(wordLbits, lwp[i], ctrl0, ctrl1, ctrl2);
     }
     return r;
@@ -1015,7 +1014,7 @@ inline IData VL_CLOG2_W(int words, WDataInP const lwp) VL_PURE {
 inline IData VL_MOSTSETBITP1_I(IData lhs) VL_PURE {
     if (VL_UNLIKELY(!lhs)) return 0;  // __builtin_clz is undefined for 0
 #if defined(__GNUC__) && (__GNUC__ >= 4) && !defined(VL_NO_BUILTINS)
-    return VL_EDATASIZE - __builtin_clz(lhs);
+    return VL_EDATASIZE - VL_BUILTIN_CLZ(lhs);
 #else
     for (int bit = VL_EDATASIZE - 1; bit >= 0; --bit) {
         if (VL_BITISSET_E(lhs, bit)) return bit + 1;
@@ -1026,7 +1025,7 @@ inline IData VL_MOSTSETBITP1_I(IData lhs) VL_PURE {
 inline IData VL_MOSTSETBITP1_Q(QData lhs) VL_PURE {
     if (VL_UNLIKELY(!lhs)) return 0;
 #if defined(__GNUC__) && (__GNUC__ >= 4) && !defined(VL_NO_BUILTINS)
-    return 64 - __builtin_clzll(static_cast<unsigned long long>(lhs));
+    return 64 - VL_BUILTIN_CLZLL(static_cast<unsigned long long>(lhs));
 #else
     const IData hi = static_cast<IData>(lhs >> 32ULL);
     return hi ? (VL_EDATASIZE + VL_MOSTSETBITP1_I(hi))
@@ -1360,7 +1359,7 @@ inline WDataOutP VL_MULS_WWW(int lbits, WDataOutP owp, WDataInP lwp, WDataInP rw
 inline IData VL_DIVS_III(int lbits, IData lhs, IData rhs) VL_PURE {
     if (VL_UNLIKELY(rhs == 0)) return 0;
     // -MAX / -1 cannot be represented in twos complement, and will cause SIGFPE
-    if (VL_UNLIKELY(lhs == 0x80000000 && rhs == 0xffffffff)) return 0;
+    if (VL_UNLIKELY(lhs == 0x80000000 && rhs == 0xffffffff)) return lhs;
     const int32_t lhs_signed = VL_EXTENDS_II(VL_IDATASIZE, lbits, lhs);
     const int32_t rhs_signed = VL_EXTENDS_II(VL_IDATASIZE, lbits, rhs);
     return lhs_signed / rhs_signed;
@@ -1368,7 +1367,7 @@ inline IData VL_DIVS_III(int lbits, IData lhs, IData rhs) VL_PURE {
 inline QData VL_DIVS_QQQ(int lbits, QData lhs, QData rhs) VL_PURE {
     if (VL_UNLIKELY(rhs == 0)) return 0;
     // -MAX / -1 cannot be represented in twos complement, and will cause SIGFPE
-    if (VL_UNLIKELY(lhs == 0x8000000000000000ULL && rhs == 0xffffffffffffffffULL)) return 0;
+    if (VL_UNLIKELY(lhs == 0x8000000000000000ULL && rhs == 0xffffffffffffffffULL)) return lhs;
     const int64_t lhs_signed = VL_EXTENDS_QQ(VL_QUADSIZE, lbits, lhs);
     const int64_t rhs_signed = VL_EXTENDS_QQ(VL_QUADSIZE, lbits, rhs);
     return lhs_signed / rhs_signed;
@@ -2290,24 +2289,37 @@ inline void VL_STREAML_RWI(int lbits, int queueBits, VlQueue<VlWide<N_Words>>& q
     }
 }
 
-inline IData VL_PACK_I_RI(int /*obits*/, int lbits, const VlQueue<CData>& q) {
-    IData ret = 0;
-    for (size_t i = 0; i < q.size(); ++i)
-        ret |= static_cast<IData>(q.at(q.size() - 1 - i)) << (i * lbits);
+// The first obits bits of a queue or dynamic array of lbits wide elements, left-aligned and
+// filled with zero bits on the right (IEEE 1800-2023 11.4.14, 11.4.14.3)
+template <typename T_Ret, typename T_Elem>
+inline T_Ret _vl_pack_r(int obits, int lbits, const VlQueue<T_Elem>& q) {
+    T_Ret ret = 0;
+    for (int i = 0; i < q.size() && i * lbits < obits; ++i) {
+        // Lowest bit of the element in the result, negative if only its upper bits fit
+        const int lsb = obits - (i + 1) * lbits;
+        const QData elem = q.at(i);
+        ret |= static_cast<T_Ret>(lsb >= 0 ? elem << lsb : elem >> -lsb);
+    }
     return ret;
 }
-
-inline IData VL_PACK_I_RI(int /*obits*/, int lbits, const VlQueue<SData>& q) {
-    IData ret = 0;
-    for (size_t i = 0; i < q.size(); ++i)
-        ret |= static_cast<IData>(q.at(q.size() - 1 - i)) << (i * lbits);
-    return ret;
+template <typename T_Elem>
+inline WDataOutP _vl_pack_w_r(int obits, int lbits, WDataOutP owp, const VlQueue<T_Elem>& q) {
+    VL_MEMSET_ZERO_W(owp, VL_WORDS_I(obits));
+    for (int i = 0; i < q.size() && i * lbits < obits; ++i) {
+        const int lsb = obits - (i + 1) * lbits;
+        const QData elem = q.at(i);
+        if (lsb >= 0) {
+            _vl_insert_WQ(owp, elem, lsb + lbits - 1, lsb);
+        } else {
+            _vl_insert_WQ(owp, elem >> -lsb, lsb + lbits - 1, 0);
+        }
+    }
+    return owp;
 }
 
-inline IData VL_PACK_I_RI(int /*obits*/, int lbits, const VlQueue<IData>& q) {
-    IData ret = 0;
-    for (size_t i = 0; i < q.size(); ++i) ret |= q.at(q.size() - 1 - i) << (i * lbits);
-    return ret;
+template <typename T>
+inline IData VL_PACK_I_RI(int obits, int lbits, const VlQueue<T>& q) {
+    return _vl_pack_r<IData>(obits, lbits, q);
 }
 
 template <typename T>
@@ -2355,25 +2367,9 @@ inline IData VL_PACK_I_UI(const int obits, const int lbits,
     return ret;
 }
 
-inline QData VL_PACK_Q_RI(int /*obits*/, int lbits, const VlQueue<CData>& q) {
-    QData ret = 0;
-    for (size_t i = 0; i < q.size(); ++i)
-        ret |= static_cast<QData>(q.at(q.size() - 1 - i)) << (i * lbits);
-    return ret;
-}
-
-inline QData VL_PACK_Q_RI(int /*obits*/, int lbits, const VlQueue<SData>& q) {
-    QData ret = 0;
-    for (size_t i = 0; i < q.size(); ++i)
-        ret |= static_cast<QData>(q.at(q.size() - 1 - i)) << (i * lbits);
-    return ret;
-}
-
-inline QData VL_PACK_Q_RI(int /*obits*/, int lbits, const VlQueue<IData>& q) {
-    QData ret = 0;
-    for (size_t i = 0; i < q.size(); ++i)
-        ret |= static_cast<QData>(q.at(q.size() - 1 - i)) << (i * lbits);
-    return ret;
+template <typename T>
+inline QData VL_PACK_Q_RI(int obits, int lbits, const VlQueue<T>& q) {
+    return _vl_pack_r<QData>(obits, lbits, q);
 }
 
 template <std::size_t N_Depth>
@@ -2400,23 +2396,23 @@ inline QData VL_PACK_Q_UI(int /*obits*/, int lbits, const VlUnpacked<IData, N_De
     return ret;
 }
 
-inline QData VL_PACK_Q_RQ(int /*obits*/, int lbits, const VlQueue<QData>& q) {
-    QData ret = 0;
-    for (size_t i = 0; i < q.size(); ++i) ret |= q.at(q.size() - 1 - i) << (i * lbits);
-    return ret;
+inline QData VL_PACK_Q_RQ(int obits, int lbits, const VlQueue<QData>& q) {
+    return _vl_pack_r<QData>(obits, lbits, q);
 }
 
-inline IData VL_PACK_I_RQ(int /*obits*/, int lbits, const VlQueue<QData>& q) {
-    IData ret = 0;
-    for (size_t i = 0; i < q.size(); ++i) ret |= q.at(q.size() - 1 - i) << (i * lbits);
-    return ret;
+inline IData VL_PACK_I_RQ(int obits, int lbits, const VlQueue<QData>& q) {
+    return _vl_pack_r<IData>(obits, lbits, q);
+}
+
+// A wide element is wider than the result, so only the first one contributes
+template <std::size_t N_Words>
+inline IData VL_PACK_I_RW(int obits, int lbits, const VlQueue<VlWide<N_Words>>& q) {
+    return VL_SEL_IWII(lbits, q.at(0), lbits - obits, obits) & VL_MASK_I(obits);
 }
 
 template <std::size_t N_Words>
-inline IData VL_PACK_I_RW(int /*obits*/, int lbits, const VlQueue<VlWide<N_Words>>& q) {
-    IData ret = 0;
-    for (size_t i = 0; i < q.size(); ++i) ret |= q.at(q.size() - 1 - i)[0] << (i * lbits);
-    return ret;
+inline QData VL_PACK_Q_RW(int obits, int lbits, const VlQueue<VlWide<N_Words>>& q) {
+    return VL_SEL_QWII(lbits, q.at(0), lbits - obits, obits) & VL_MASK_Q(obits);
 }
 
 template <std::size_t N_Depth>
@@ -2426,28 +2422,9 @@ inline QData VL_PACK_Q_UQ(int /*obits*/, int lbits, const VlUnpacked<QData, N_De
     return ret;
 }
 
-inline WDataOutP VL_PACK_W_RI(int obits, int lbits, WDataOutP owp, const VlQueue<CData>& q) {
-    VL_MEMSET_ZERO_W(owp, VL_WORDS_I(obits));
-    if (VL_UNLIKELY(obits < q.size() * lbits)) return owp;  // Though is illegal for q to be larger
-    for (size_t i = 0; i < q.size(); ++i)
-        _vl_insert_WI(owp, q.at(q.size() - i - 1), i * lbits + lbits - 1, i * lbits);
-    return owp;
-}
-
-inline WDataOutP VL_PACK_W_RI(int obits, int lbits, WDataOutP owp, const VlQueue<SData>& q) {
-    VL_MEMSET_ZERO_W(owp, VL_WORDS_I(obits));
-    if (VL_UNLIKELY(obits < q.size() * lbits)) return owp;  // Though is illegal for q to be larger
-    for (size_t i = 0; i < q.size(); ++i)
-        _vl_insert_WI(owp, q.at(q.size() - i - 1), i * lbits + lbits - 1, i * lbits);
-    return owp;
-}
-
-inline WDataOutP VL_PACK_W_RI(int obits, int lbits, WDataOutP owp, const VlQueue<IData>& q) {
-    VL_MEMSET_ZERO_W(owp, VL_WORDS_I(obits));
-    if (VL_UNLIKELY(obits < q.size() * lbits)) return owp;  // Though is illegal for q to be larger
-    for (size_t i = 0; i < q.size(); ++i)
-        _vl_insert_WI(owp, q.at(q.size() - 1 - i), i * lbits + lbits - 1, i * lbits);
-    return owp;
+template <typename T>
+inline WDataOutP VL_PACK_W_RI(int obits, int lbits, WDataOutP owp, const VlQueue<T>& q) {
+    return _vl_pack_w_r(obits, lbits, owp, q);
 }
 
 template <std::size_t N_Depth>
@@ -2478,11 +2455,7 @@ inline WDataOutP VL_PACK_W_UI(int obits, int lbits, WDataOutP owp,
 }
 
 inline WDataOutP VL_PACK_W_RQ(int obits, int lbits, WDataOutP owp, const VlQueue<QData>& q) {
-    VL_MEMSET_ZERO_W(owp, VL_WORDS_I(obits));
-    if (VL_UNLIKELY(obits < q.size() * lbits)) return owp;  // Though is illegal for q to be larger
-    for (size_t i = 0; i < q.size(); ++i)
-        _vl_insert_WQ(owp, q.at(q.size() - 1 - i), i * lbits + lbits - 1, i * lbits);
-    return owp;
+    return _vl_pack_w_r(obits, lbits, owp, q);
 }
 
 template <std::size_t N_Depth>
@@ -2498,9 +2471,16 @@ template <std::size_t N_Words>
 inline WDataOutP VL_PACK_W_RW(int obits, int lbits, WDataOutP owp,
                               const VlQueue<VlWide<N_Words>>& q) {
     VL_MEMSET_ZERO_W(owp, VL_WORDS_I(obits));
-    if (VL_UNLIKELY(obits < q.size() * lbits)) return owp;  // Though is illegal for q to be larger
-    for (size_t i = 0; i < q.size(); ++i)
-        _vl_insert_WW(owp, q.at(q.size() - 1 - i), i * lbits + lbits - 1, i * lbits);
+    for (int i = 0; i < q.size() && i * lbits < obits; ++i) {
+        const int lsb = obits - (i + 1) * lbits;
+        if (lsb >= 0) {
+            _vl_insert_WW(owp, q.at(i), lsb + lbits - 1, lsb);
+        } else {
+            VlWide<N_Words> upper;
+            VL_SEL_WWII(lbits + lsb, lbits, upper, q.at(i), -lsb, lbits + lsb);
+            _vl_insert_WW(owp, upper, lsb + lbits - 1, 0);
+        }
+    }
     return owp;
 }
 
@@ -3312,6 +3292,7 @@ inline void VL_UNPACK_RW_W(int lbits, int rbits, VlQueue<VlWide<N_Words>>& q, WD
         const int actualBitPos = (bitPos < 0) ? 0 : bitPos;
         const int actualWidth = (bitPos < 0) ? (lbits + bitPos) : lbits;
         VL_SEL_WWII(actualWidth, rbits, q.atWrite(i), rwp, actualBitPos, actualWidth);
+        q.atWrite(i)[VL_WORDS_I(lbits) - 1] &= VL_MASK_E(lbits);  // Clean it
     }
 }
 

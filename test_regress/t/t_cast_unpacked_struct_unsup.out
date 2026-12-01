@@ -15,10 +15,6 @@
                                                           : ... note: In instance 't'
    47 |     word = int'({<<8{dyn, s16}});   
       |               ^
-%Error-UNSUPPORTED: t/t_cast_unpacked_struct_unsup.v:48:15: Unsupported: bit-stream cast to 'int' from a streaming concatenation of a value of type 'byte$[]'.
-                                                          : ... note: In instance 't'
-   48 |     word = int'({<<8{{>>{dyn}}}});   
-      |               ^
 %Error-UNSUPPORTED: t/t_cast_unpacked_struct_unsup.v:49:15: Unsupported: bit-stream cast to 'int' from a streaming concatenation of a value of type 'union t.uni_t'.
                                                           : ... note: In instance 't'
    49 |     word = int'({>>{uni, s16}});   

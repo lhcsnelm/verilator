@@ -135,6 +135,29 @@ List Of Warnings
    simulate correctly.
 
 
+.. option:: ALWNOWAIT
+
+   Warning that an `always @*` statement contains a timing control (a
+   delay, event control, or wait, possibly inside a called task). Verilator
+   deliberately requires an explicit sensitivity list for such a process:
+   it never waits on its inputs between activations, so it may loop
+   without advancing time, hanging the simulation or exhausting memory.
+
+   Faulty example:
+
+   .. include:: ../../docs/gen/ex_ALWNOWAIT_faulty.rst
+
+   Results in:
+
+   .. include:: ../../docs/gen/ex_ALWNOWAIT_msg.rst
+
+   To repair, use an explicit sensitivity list, e.g. `always @(a or b)`,
+   so the process waits for its inputs between activations.
+
+   Ignoring this warning will only suppress the lint check; the process
+   still never waits on its inputs.
+
+
 .. option:: ASCRANGE
 
    .. TODO better example
@@ -2747,9 +2770,10 @@ List Of Warnings
 
 .. option:: USEBEFOREDECL
 
-   Error that a parameter or localparam is referenced before its
-   declaration. IEEE 1800-2023 6.20.1 lets a parameter refer only to
-   earlier parameters, and some other tools reject such code.
+   Error that a parameter, localparam, net, or variable is referenced
+   before its declaration. IEEE 1800-2023 6.5 requires data to be declared
+   before it is used, and 6.20.1 lets a parameter refer only to earlier
+   parameters. Some other tools reject such code.
 
    Faulty example:
 
@@ -2762,7 +2786,8 @@ List Of Warnings
         localparam int N = 8;
       endmodule
 
-   To fix, move the declaration before the reference.
+   This applies to references anywhere in the scope, including inside
+   functions and tasks.  To fix, move the declaration before the reference.
 
    Ignoring this error will only suppress the lint check; it will simulate
    correctly.

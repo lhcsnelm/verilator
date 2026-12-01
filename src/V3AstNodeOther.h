@@ -359,6 +359,7 @@ class AstNodeModule VL_NOT_FINAL : public AstNode {
     bool m_ctorVarReset : 1;  // Ctor needs to call ctor_var_reset
     bool m_dead : 1;  // LinkDot believes is dead; will remove in Dead visitors
     bool m_hasGParam : 1;  // Has global parameter (for link)
+    bool m_hasUpwardRef : 1;  // Contains a reference resolved above it (for V3Param)
     bool m_hasParameterList : 1;  // Has #() for parameter declaration
     bool m_hierBlock : 1;  // Hierarchical Block marked by HIER_BLOCK pragma
     bool m_hierParams : 1;  // Block containing params for parameterized hier blocks
@@ -381,6 +382,7 @@ protected:
         , m_ctorVarReset{false}
         , m_dead{false}
         , m_hasGParam{false}
+        , m_hasUpwardRef{false}
         , m_hasParameterList{false}
         , m_hierBlock{false}
         , m_hierParams{false}
@@ -428,6 +430,8 @@ public:
     void dead(bool flag) { m_dead = flag; }
     bool hasGParam() const { return m_hasGParam; }
     void hasGParam(bool flag) { m_hasGParam = flag; }
+    bool hasUpwardRef() const { return m_hasUpwardRef; }
+    void hasUpwardRef(bool flag) { m_hasUpwardRef = flag; }
     bool hasParameterList() const { return m_hasParameterList; }
     void hasParameterList(bool flag) { m_hasParameterList = flag; }
     bool hierBlock() const { return m_hierBlock; }
@@ -1878,7 +1882,7 @@ class AstPropSpec final : public AstNode {
     // A clocked property
     // Parents:  ASSERT|COVER (property)
     // Children: SENITEM, Properties
-    // @astgen op1 := sensesp : Optional[AstSenItem]
+    // @astgen op1 := sensesp : List[AstSenItem]
     // @astgen op2 := disablep : Optional[AstNodeExpr]
     // @astgen op3 := propp : AstNodeExpr
     // @astgen op4 := matchCountp : Optional[AstNodeExpr] // Cover sequence matches this tick
@@ -1890,7 +1894,7 @@ public:
                 VPropStrength propStrength = VPropStrength::DEFAULT)
         : ASTGEN_SUPER_PropSpec(fl)
         , m_propStrength{propStrength} {
-        this->sensesp(sensesp);
+        addSensesp(sensesp);
         this->disablep(disablep);
         this->propp(propp);
     }
@@ -2055,6 +2059,7 @@ public:
     ASTGEN_MEMBERS_AstSenItem;
     void dump(std::ostream& str) const override;
     void dumpJson(std::ostream& str) const override;
+    const char* broken() const override;
     bool sameNode(const AstNode* samep) const override {
         return edgeType() == VN_DBG_AS(samep, SenItem)->edgeType();
     }
@@ -3541,6 +3546,9 @@ public:
     bool timescaleMatters() const override { return false; }
     AstClass* classp() const VL_MT_SAFE { return m_classp; }
     void classp(AstClass* classp) { m_classp = classp; }
+    static std::string nameFromClass(const std::string& className) VL_MT_SAFE {
+        return className + "__Vclpkg";
+    }
 };
 class AstIface final : public AstNodeModule {
     // An interface declaration

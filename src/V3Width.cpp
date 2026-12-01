@@ -1309,6 +1309,15 @@ class WidthVisitor final : public VNVisitor {
             iterateCheckSelf(nodep, "LHS", nodep->lhsp(), SELF, BOTH);
             if (AstConcat* const concatp = VN_CAST(nodep->lhsp(), Concat)) {
                 replaceDynamicConcat(concatp);
+            } else if (VN_IS(nodep->lhsp(), NodeStream)
+                       && VN_IS(nodep->lhsp()->dtypep(), StreamDType)) {
+                // A stream of unknown width is a queue of its bits (IEEE 1800-2023 11.4.14)
+                AstNodeExpr* const streamp = nodep->lhsp()->unlinkFrBack();
+                AstNodeDType* const queueDtp = queueDTypeIndexedBy(nodep->findBitDType());
+                AstCast* const castp = new AstCast{streamp->fileline(), streamp, queueDtp};
+                castp->dtypep(queueDtp);
+                nodep->lhsp(castp);
+                userIterateAndNext(castp, WidthVP{SELF, BOTH}.p());
             }
             m_streamConcat = false;
             iterateCheckSelf(nodep, "RHS", nodep->rhsp(), SELF, BOTH);
@@ -1943,6 +1952,18 @@ class WidthVisitor final : public VNVisitor {
         // to remain unsized, and numbers to remain unsized to avoid backp() warnings
     }
     void visit(AstEmptyQueue* nodep) override {
+        // {} in a non-default assignment pattern item is an empty unpacked array concatenation
+        // (IEEE 1800-2023 10.8, 10.10.3)
+        const AstPatternItem* const patp = VN_CAST(nodep->backp(), PatternItem);
+        if (patp && !patp->isDefault() && !patp->isConcat()) {
+            AstNodeDType* const vdtypep = m_vup->dtypeNullSkipRefp();
+            if (AstNodeExpr* const newp = newConsDynArrayOrQueue(nodep->fileline(), vdtypep)) {
+                newp->dtypeFrom(vdtypep);
+                nodep->replaceWith(newp);
+                VL_DO_DANGLING(pushDeletep(nodep), nodep);
+                return;
+            }
+        }
         nodep->dtypeSetEmptyQueue();
         if (!VN_IS(nodep->backp(), Assign) && !VN_IS(nodep->backp(), Var)
             && !VN_IS(nodep->backp(), Arg)) {
@@ -2113,6 +2134,34 @@ class WidthVisitor final : public VNVisitor {
             nodep->dtypeSetBit();
         }
     }
+    void visit(AstEventually* nodep) override {
+        // IEEE 1800-2023 16.12.13
+        assertAtExpr(nodep);
+        if (!m_vup->prelim()) return;
+
+        nodep->dtypeSetBit();
+
+        if (!nodep->loBoundp()) {
+            if (v3Global.opt.timing().isSetFalse() || !v3Global.opt.timing().isSetTrue()) {
+                nodep->v3warn(E_NOTIMING, nodep->verilogKwd() << " requires --timing");
+                nodep->replaceWith(
+                    new AstConst{nodep->fileline(), AstConst::WidthedValue{}, 1, 0});
+                VL_DO_DANGLING(pushDeletep(nodep), nodep);
+                return;
+            }
+            iterateCheckBool(nodep, "exprp", nodep->exprp(), BOTH);
+            return;
+        }
+
+        iterateCheckBool(nodep, "exprp", nodep->exprp(), BOTH);
+
+        if (!VN_IS(nodep->loBoundp(), Unbounded)) {
+            userIterateAndNext(nodep->loBoundp(), WidthVP{SELF, BOTH}.p());
+        }
+        if (!VN_IS(nodep->hiBoundp(), Unbounded)) {
+            userIterateAndNext(nodep->hiBoundp(), WidthVP{SELF, BOTH}.p());
+        }
+    }
     void visit(AstRising* nodep) override {
         assertAtExpr(nodep);
         if (m_vup->prelim()) {
@@ -2249,18 +2298,6 @@ class WidthVisitor final : public VNVisitor {
             if (nodep->seedp()) iterateCheckSigned32(nodep, "seed", nodep->seedp(), BOTH);
         }
     }
-    void visit(AstSEventually* nodep) override {
-        if (v3Global.opt.timing().isSetFalse() || !v3Global.opt.timing().isSetTrue()) {
-            nodep->v3warn(E_NOTIMING, "s_eventually requires --timing");
-            nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::WidthedValue{}, 1, 0});
-            VL_DO_DANGLING(nodep->deleteTree(), nodep);
-            return;
-        }
-        if (m_vup->prelim()) {
-            iterateCheckBool(nodep, "exprp", nodep->exprp(), BOTH);
-            nodep->dtypeSetBit();
-        }
-    }
     void visit(AstSGotoRep* nodep) override {
         assertAtExpr(nodep);
         if (m_vup->prelim()) {
@@ -2368,8 +2405,6 @@ class WidthVisitor final : public VNVisitor {
         }
     }
     void visit(AstSClocked* nodep) override {
-        VL_RESTORER(m_underSExpr);
-        m_underSExpr = true;
         m_hasSExpr = true;
         assertAtExpr(nodep);
         if (m_vup->prelim()) {
@@ -2378,6 +2413,8 @@ class WidthVisitor final : public VNVisitor {
             for (AstSenItem* senp = nodep->sensesp(); senp;
                  senp = VN_CAST(senp->nextp(), SenItem)) {
                 userIterateAndNext(senp->sensp(), WidthVP{SELF, BOTH}.p());
+                userIterateAndNext(senp->condp(), WidthVP{SELF, BOTH}.p());
+                if (senp->sensp()->isEvent()) senp->edgeType(VEdgeType::ET_EVENT);
             }
             iterateCheckBool(nodep, "exprp", nodep->exprp(), BOTH);
             nodep->dtypeSetBit();
@@ -4183,8 +4220,8 @@ class WidthVisitor final : public VNVisitor {
         AstNodeDType* const packedDtp = streamp->findBitOrLogicDType(
             width, width, VSigning::UNSIGNED, srcp->dtypep()->isFourstate());
         AstNodeExpr* packedp = new AstCvtArrayToPacked{flp, srcp, packedDtp};
-        // Packing right justifies the elements; a left stream reverses them to the left
-        if (VN_IS(streamp, StreamR)) {
+        // Packing left justifies the elements; a left stream reverses them, so right justify
+        if (VN_IS(streamp, StreamL)) {
             AstCMethodHard* const sizep
                 = new AstCMethodHard{flp, srcp->cloneTreePure(false), VCMethod::DYN_SIZE};
             sizep->dtypeSetUInt32();
@@ -4198,11 +4235,10 @@ class WidthVisitor final : public VNVisitor {
             AstNodeExpr* const fitsp
                 = new AstLt{flp, bitsp, new AstConst{flp, static_cast<uint32_t>(width)}};
             fitsp->dtypeSetBit();
-            // A stream wider than the target, which is warned about, keeps its rightmost bits
             AstNodeExpr* const shiftp
                 = new AstCond{flp, fitsp, subp, new AstConst{flp, static_cast<uint32_t>(0)}};
             shiftp->dtypeSetUInt32();
-            packedp = new AstShiftL{flp, packedp, shiftp, width};
+            packedp = new AstShiftR{flp, packedp, shiftp, width};
             packedp->dtypep(packedDtp);
         }
         streamp->lhsp(packedp);
@@ -4777,6 +4813,12 @@ class WidthVisitor final : public VNVisitor {
         }
     }
     void visit(AstEnumItemRef* nodep) override {
+        if (!nodep->itemp() && m_paramsOnly) {  // Hierarchical, so relinked after V3Param
+            checkConstantOrReplace(nodep, false,
+                                   "Parameter-resolved constants must not use dotted references: "
+                                       + nodep->prettyNameQ());
+            return;
+        }
         UASSERT_OBJ(nodep->itemp(), nodep, "Unlinked");
         if (!nodep->itemp()->didWidth()) {
             // We need to do the whole enum en masse
@@ -7339,10 +7381,13 @@ class WidthVisitor final : public VNVisitor {
             const VCastable castable = AstNode::computeCastable(
                 arrayDtp->subDTypep()->skipRefp(), valuep->dtypep()->skipRefp(), valuep);
             if (!castable.isSameish() && !castable.isCompatible()) {
-                valuep->v3error("Unpacked array concatenation item is neither an element nor"
-                                " an array of elements of its target (IEEE 1800-2023 10.10)"
-                                << warnDTypes(valuep, arrayDtp->subDTypep(), valuep->dtypep(),
-                                              "Element", "Item"));
+                // An empty queue '{}' was reported by visit(AstEmptyQueue)
+                if (!VN_IS(valuep, EmptyQueue)) {
+                    valuep->v3error("Unpacked array concatenation item is neither an element nor"
+                                    " an array of elements of its target (IEEE 1800-2023 10.10)"
+                                    << warnDTypes(valuep, arrayDtp->subDTypep(), valuep->dtypep(),
+                                                  "Element", "Item"));
+                }
                 error = true;
             }
             newp->valuep(index, valuep);
@@ -8142,13 +8187,22 @@ class WidthVisitor final : public VNVisitor {
             } else if (const AstAssocArrayDType* const adtypep
                        = VN_CAST(fromDtp, AssocArrayDType)) {
                 varp->dtypeFrom(adtypep->keyDTypep());
+            } else if (const AstStructDType* const sdtypep = VN_CAST(fromDtp, StructDType)) {
+                if (!sdtypep->packed()) {
+                    argsp->v3error("Illegal 'foreach' loop on " << fromDtp->prettyTypeNameQ()
+                                                                << " data type");
+                    VL_DO_DANGLING(nodep->unlinkFrBack()->deleteTree(), nodep);
+                    return false;
+                }
+                // Iterates over the bits of the packed struct, as a packed vector
             } else {
                 argsp->v3error("Illegal 'foreach' loop on " << fromDtp->prettyTypeNameQ()
                                                             << " data type");
                 VL_DO_DANGLING(nodep->unlinkFrBack()->deleteTree(), nodep);
                 return false;
             }
-            fromDtp = fromDtp->subDTypep();
+            // A packed struct is one dimension; don't let its bit vector count as another
+            fromDtp = VN_IS(fromDtp, StructDType) ? nullptr : fromDtp->subDTypep();
         }
         return true;
     }
@@ -8582,6 +8636,7 @@ class WidthVisitor final : public VNVisitor {
         assertAtExpr(nodep);
         if (m_vup->prelim()) {
             iterateCheckFileDesc(nodep, nodep->filep(), BOTH);
+            if (nodep->formatp()) iterateCheckString(nodep, "format", nodep->formatp(), BOTH);
             userIterateAndNext(nodep->exprsp(), WidthVP{SELF, BOTH}.p());
         }
     }
@@ -8589,6 +8644,7 @@ class WidthVisitor final : public VNVisitor {
         assertAtExpr(nodep);
         if (m_vup->prelim()) {
             userIterateAndNext(nodep->fromp(), WidthVP{SELF, BOTH}.p());
+            if (nodep->formatp()) iterateCheckString(nodep, "format", nodep->formatp(), BOTH);
             userIterateAndNext(nodep->exprsp(), WidthVP{SELF, BOTH}.p());
         }
     }
@@ -9628,20 +9684,23 @@ class WidthVisitor final : public VNVisitor {
     void visit(AstSenItem* nodep) override {
         if (nodep->isComboStar()) return;
         UASSERT_OBJ(nodep->isClocked(), nodep, "Invalid edge");
+        if (nodep->condp()) iterateCheckBool(nodep, "iff", nodep->condp(), BOTH);
         // Optimize concat/replicate senitems; this has to be done here at the latest, otherwise we
         // emit WIDTHCONCAT if there are unsized constants
         if (VN_IS(nodep->sensp(), Concat) || VN_IS(nodep->sensp(), Replicate)) {
             auto* const concatOrReplp = VN_CAST(nodep->sensp(), NodeBiop);
             auto* const rhsp = concatOrReplp->rhsp()->unlinkFrBack();
+            AstNodeExpr* const condp = nodep->condp() ? nodep->condp()->unlinkFrBack() : nullptr;
             if (nodep->edgeType() == VEdgeType::ET_CHANGED) {
                 // If it's ET_CHANGED, split concatenations into multiple senitems
                 auto* const lhsp = concatOrReplp->lhsp()->unlinkFrBack();
-                nodep->addNextHere(new AstSenItem{lhsp->fileline(), nodep->edgeType(), lhsp});
+                nodep->addNextHere(new AstSenItem{lhsp->fileline(), nodep->edgeType(), lhsp,
+                                                  condp ? condp->cloneTree(false) : nullptr});
             }  // Else only use the RHS
-            nodep->replaceWith(new AstSenItem{rhsp->fileline(), nodep->edgeType(), rhsp});
+            nodep->replaceWith(new AstSenItem{rhsp->fileline(), nodep->edgeType(), rhsp, condp});
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
         } else {
-            userIterateChildren(nodep, WidthVP{SELF, BOTH}.p());
+            userIterateAndNext(nodep->sensp(), WidthVP{SELF, BOTH}.p());
             if (nodep->edgeType().anEdge()) {
                 AstNodeDType* const sensDtp = nodep->sensp()->dtypep()->skipRefp();
                 if (sensDtp->isDouble()) {
@@ -9652,6 +9711,8 @@ class WidthVisitor final : public VNVisitor {
                                             "(IEEE 1800-2023 9.4.2)");
                 }
             }
+            // An event control on an event waits for it to be triggered, not for a value change
+            if (nodep->sensp()->isEvent()) nodep->edgeType(VEdgeType::ET_EVENT);
         }
     }
     void visit(AstClockingItem* nodep) override {
@@ -11353,7 +11414,7 @@ class WidthVisitor final : public VNVisitor {
         } else if (expDTypep == underp->dtypep()) {  // Perfect
             underp = userIterateSubtreeReturnEdits(underp,
                                                    WidthVP{expDTypep, FINAL, childStreamUse}.p());
-        } else if (determ == ASSIGN && underp->isString()
+        } else if (underp->isString()
                    && (expDTypep->skipRefp()->isIntegralOrPacked() || expDTypep->isDouble())) {
             underp->v3error(ucfirst(side)
                             << " of string type is not implicitly convertible to the "
@@ -11395,7 +11456,7 @@ class WidthVisitor final : public VNVisitor {
             // folding loses it
             if (streamp && VN_IS(streamp->dtypep(), StreamDType)) packStreamOperand(streamp);
             if (streamp && !VN_IS(streamp->dtypep(), StreamDType)) {
-                AstNodeExpr* const paddedp = padStringStream(streamp->unlinkFrBack());
+                AstNodeExpr* const paddedp = padStream(streamp->unlinkFrBack(), VL_BYTESIZE);
                 cvtp->lhsp(paddedp);
                 underp = paddedp;
             } else if (streamp && !stringStreamSupported(streamp)) {
@@ -11409,6 +11470,29 @@ class WidthVisitor final : public VNVisitor {
                 VL_DO_DANGLING(pushDeletep(cvtp), cvtp);
                 underp = newp;
             }
+        } else if (rhsAccess.isReadOnly() && VN_IS(underp, NodeStream)
+                   && !VN_IS(underp->dtypep(), StreamDType)
+                   && (VN_IS(expDTypep->skipRefp(), QueueDType)
+                       || VN_IS(expDTypep->skipRefp(), DynArrayDType))
+                   && expDTypep->skipRefp()->subDTypep()->skipRefp()->isIntegralOrPacked()) {
+            // Unpack the bits of the stream into the elements, as for a string above
+            underp
+                = userIterateSubtreeReturnEdits(underp, WidthVP{SELF, FINAL, childStreamUse}.p());
+            AstNodeStream* const streamp = VN_AS(underp, NodeStream);
+            VNRelinker linker;
+            streamp->unlinkFrBack(&linker);
+            AstNodeExpr* srcp = streamp;
+            // A right stream does not reorder a packed value
+            if (VN_IS(streamp, StreamR)) {
+                srcp = streamp->lhsp()->unlinkFrBack();
+                VL_DO_DANGLING(pushDeletep(streamp), streamp);
+            }
+            AstNodeDType* const arrayDTypep = expDTypep->skipRefp();
+            srcp = padStream(srcp, arrayDTypep->subDTypep()->skipRefp()->width());
+            AstNodeExpr* const newp = new AstCvtPackedToArray{srcp->fileline(), srcp, arrayDTypep};
+            newp->didWidth(true);
+            linker.relink(newp);
+            underp = newp;
         } else {
             const AstNodeDType* const underDtp = underp->dtypep()->skipRefp();
             if (determ != ASSIGN && expDTypep->skipRefp()->isIntegralOrPacked()
@@ -11689,14 +11773,14 @@ class WidthVisitor final : public VNVisitor {
             return nodep;
         }
     }
-    // Return a fixed-width stream assigned to a string, filled with zero bits on the right to
-    // whole bytes, as a string is a dynamic array of bytes (IEEE 1800-2023 11.4.14, 6.24.3)
-    static AstNodeExpr* padStringStream(AstNodeExpr* const streamp) {
-        const int width = streamp->width();
-        const int paddedWidth = VL_BYTES_I(width) * VL_BYTESIZE;
-        if (width == paddedWidth) return streamp;
-        FileLine* const flp = streamp->fileline();
-        AstNodeExpr* const extendp = new AstExtend{flp, streamp, paddedWidth};
+    // Zero-fill the bits streamed to a dynamically sized target on the right to whole elements
+    // (IEEE 1800-2023 11.4.14)
+    static AstNodeExpr* padStream(AstNodeExpr* const exprp, const int elementWidth) {
+        const int width = exprp->width();
+        const int paddedWidth = (width + elementWidth - 1) / elementWidth * elementWidth;
+        if (width == paddedWidth) return exprp;
+        FileLine* const flp = exprp->fileline();
+        AstNodeExpr* const extendp = new AstExtend{flp, exprp, paddedWidth};
         AstNodeExpr* const shiftp = new AstConst{flp, static_cast<uint32_t>(paddedWidth - width)};
         AstNodeExpr* const newp = new AstShiftL{flp, extendp, shiftp, paddedWidth};
         extendp->didWidth(true);
@@ -12808,10 +12892,6 @@ public:
                 }
                 nodep->rhsp(
                     new AstCvtPackedToArray{streamp->fileline(), streamp, lhsDTypeSkippedRefp});
-            } else if (lhsDTypeSkippedRefp->isIntegralOrPacked()
-                       && (VN_IS(streamp->lhsp()->dtypep()->skipRefp(), QueueDType)
-                           || VN_IS(streamp->lhsp()->dtypep()->skipRefp(), DynArrayDType))) {
-                packDynamicStream(streamp, lwidth);
             } else if ((VN_IS(lhsDTypeSkippedRefp, DynArrayDType)
                         || VN_IS(lhsDTypeSkippedRefp, QueueDType))
                        && streamp->lhsp()->dtypep()->skipRefp()->isIntegralOrPacked()) {
