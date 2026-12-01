@@ -96,6 +96,15 @@ class Bare;  // bare narrow variable as a bound
   }
 endclass
 
+class Sign;  // signed value and a range crossing zero
+  rand bit signed [7:0] x;
+  rand bit a;
+  constraint c {
+    a == 1;
+    a -> x inside {[-20 : 20]};
+  }
+endclass
+
 module t;
   Impl im;
   Neg ng;
@@ -105,6 +114,7 @@ module t;
   Ctl ct;
   DistRange dr;
   Bare br;
+  Sign sg;
   int ok;
   initial begin
     im = new;
@@ -115,6 +125,7 @@ module t;
     ct = new;
     dr = new;
     br = new;
+    sg = new;
     for (int i = 0; i < 20; ++i) begin
       ok = im.randomize();
       `checkd(ok, 1);
@@ -147,6 +158,10 @@ module t;
       ok = br.randomize();
       `checkd(ok, 1);
       if (br.x < {32'h0, br.g} || br.x > 64'h100) `checkd(0, 1);
+
+      ok = sg.randomize();
+      `checkd(ok, 1);
+      if (sg.x < -20 || sg.x > 20) `checkd(0, 1);
     end
     $write("*-* All Finished *-*\n");
     $finish;
