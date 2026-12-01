@@ -672,6 +672,10 @@ public:
         m_more.push_back(iv);
     }
     void emplace_back(uint64_t lo, uint64_t hi) { push_back({lo, hi}); }
+    void clear() {  // Keeping the storage for more
+        m_size = 0;
+        m_more.clear();
+    }
 };
 
 class VlNativeProgram final {
@@ -688,6 +692,9 @@ public:
 
 private:
     std::vector<uint64_t> m_reads;  // Per node, a bit per variable it reads, modulo 64
+    // Per node, whether no constraint it is in has two variables on one bit, so that for their
+    // variables, a bit set is the variable read
+    std::vector<bool> m_readsExact;
     std::vector<std::string> m_texts;  // The constraints as given
     // Per constraint as given, its first node and first constraint
     std::vector<std::pair<size_t, size_t>> m_firsts;
@@ -716,6 +723,7 @@ private:
         uint64_t reads = op == VlNativeOp::VAR ? 1ULL << (value % 64) : 0;
         for (const int arg : {a, b, c}) reads |= arg >= 0 ? m_reads[arg] : 0;
         m_reads.push_back(reads);
+        m_readsExact.push_back(true);
         return static_cast<int>(m_nodes.size()) - 1;
     }
     int width(int node) const { return m_nodes[node].m_width; }
@@ -900,6 +908,15 @@ private:
         std::sort(cone.begin(), cone.end());
         std::sort(vars.begin(), vars.end());
         vars.erase(std::unique(vars.begin(), vars.end()), vars.end());
+        uint64_t bits = 0;
+        for (const int v : vars) {
+            const uint64_t bit = 1ULL << (v % 64);
+            if (bits & bit) {
+                for (const int n : cone) m_readsExact[n] = false;
+                break;
+            }
+            bits |= bit;
+        }
         m_cones.push_back(std::move(cone));
         m_rootVars.push_back(std::move(vars));
     }
@@ -913,6 +930,7 @@ private:
             m_nodes.push_back(from.m_nodes[n]);
             for (int& arg : m_nodes.back().m_args) arg += arg >= 0 ? offset : 0;
             m_reads.push_back(from.m_reads[n]);
+            m_readsExact.push_back(from.m_readsExact[n]);
         }
         for (size_t r = from.m_firsts[c].second; r < rootEnd; ++r) {
             m_roots.push_back(from.m_roots[r] + offset);
@@ -1086,9 +1104,10 @@ public:
         valuer = (valuer & ~mask) | (value & mask);
         return true;
     }
-    // Whether the term reads the variable
+    // Whether the term reads the variable, one of a constraint the term is in
     bool reads(int n, int var) const {
         if (!(m_reads[n] & (1ULL << (var % 64)))) return false;
+        if (m_readsExact[n]) return true;
         const VlNativeNode& node = m_nodes[n];
         if (node.m_op == VlNativeOp::VAR) return node.m_value == static_cast<uint64_t>(var);
         for (const int arg : node.m_args) {
@@ -1251,6 +1270,12 @@ public:
     // Of sorted disjoint intervals, as all these are
     static VlNativeIntervals intersect(const VlNativeIntervals& a, const VlNativeIntervals& b) {
         VlNativeIntervals result;
+        intersect(a, b, result);
+        return result;
+    }
+    static void intersect(const VlNativeIntervals& a, const VlNativeIntervals& b,
+                          VlNativeIntervals& result) {
+        result.clear();
         size_t i = 0;
         size_t j = 0;
         while (i < a.size() && j < b.size()) {
@@ -1263,7 +1288,6 @@ public:
                 ++j;
             }
         }
-        return result;
     }
     static VlNativeIntervals unite(VlNativeIntervals a, const VlNativeIntervals& b) {
         for (const auto& iv : b) a.push_back(iv);
@@ -1311,6 +1335,20 @@ class VlNativeBounds final {
     std::vector<bool> m_queued;  // Per constraint
     std::vector<bool> m_active;  // Per constraint, whether added
     std::vector<std::pair<uint64_t, uint64_t>> m_known;  // Per variable, bits fixed, values
+    // Per constraint, its revisions in the last start, in order: as a revision depends only on
+    // the bounds of the constraint's variables, and the starts of the searches of a call mostly
+    // alike, each is taken again from the same bounds
+    struct Revision final {
+        bool m_made = false;
+        std::vector<Interval> m_from;  // Its variables' bounds
+        std::vector<std::pair<int, Interval>> m_narrowed;  // Variables narrowed, to what
+        bool m_holds = false;
+        bool m_ok = false;
+    };
+    std::vector<std::vector<Revision>> m_revisions;
+    std::vector<size_t> m_revised;  // Per constraint, its revisions in this start
+    int m_started = 0;  // Starts made
+    std::vector<std::pair<int, Interval>>* m_narrowedp = nullptr;  // Recording into, if any
 
     static bool isEmpty(const Interval& iv) { return iv.first > iv.second; }
     static bool isOne(const Interval& iv, uint64_t v) { return iv.first == v && iv.second == v; }
@@ -1610,7 +1648,9 @@ public:
         , m_holdsFrom(prog.m_roots.size(), NATIVE_NO_ORIGIN)
         , m_queued(prog.m_roots.size(), false)
         , m_active(prog.m_roots.size(), false)
-        , m_known(prog.m_varWidths.size(), {0, 0}) {
+        , m_known(prog.m_varWidths.size(), {0, 0})
+        , m_revisions(prog.m_roots.size())
+        , m_revised(prog.m_roots.size()) {
         for (const int width : prog.m_varWidths) m_bounds.emplace_back(0, vlNativeMask(width));
     }
     // As constructed, keeping the storage
@@ -1657,41 +1697,38 @@ public:
     size_t origin(int v) const { return m_origins[v]; }
     // The constraints that narrowed bounds in the last propagation, and the one at fault
     const std::vector<int>& culprits() const { return m_culprits; }
-    // Narrow a variable and propagate; false on a wipe-out, the constraint at fault in failr
-    bool narrow(int v, const Interval& iv, int& failr) {
+    // Narrow a variable and propagate; false on a wipe-out
+    bool narrow(int v, const Interval& iv) {
         m_queue.clear();
         m_culprits.clear();
-        if (!setBound(v, iv, m_queue)) {
-            failr = -1;
-            return false;
-        }
-        return run(m_queue, failr);
+        if (!setBound(v, iv, m_queue)) return false;
+        return run(m_queue, NATIVE_REVISIONS + static_cast<int>(m_queue.size()));
     }
     // Propagate through all the constraints added
-    bool start(int& failr) {
+    bool start() {
         std::vector<int> queue;
         for (size_t c = 0; c < m_queued.size(); ++c) {
             if (!m_active[c]) continue;
             m_queued[c] = true;
             queue.push_back(static_cast<int>(c));
         }
-        return run(queue, failr);
+        std::fill(m_revised.begin(), m_revised.end(), 0);
+        // Not recorded in the first, as most calls make one
+        return run(queue, NATIVE_REVISIONS + static_cast<int>(queue.size()), m_started++ > 0);
     }
     static constexpr int NATIVE_REVISIONS = 4096;  // Revisions one narrowing requeues
 
 private:
-    bool run(std::vector<int>& queue, int& failr) {
-        // Every constraint queued at first, then as many revisions as they requeue, up to a cap
-        int revisions = NATIVE_REVISIONS + static_cast<int>(queue.size());
+    // Revise the constraints queued, as they requeue others, up to the revisions given
+    bool run(std::vector<int>& queue, int revisions, bool recalled = false) {
         for (size_t i = 0; i < queue.size(); ++i) {
             const int c = queue[i];
             m_queued[c] = false;
             if (--revisions < 0) continue;  // Enough: what is left is checked on assignment
             const size_t before = m_trail.size();
-            const bool ok = revise(c, queue);
+            const bool ok = recalled ? recall(c, queue) : revise(c, queue);
             if (!ok || m_trail.size() != before) m_culprits.push_back(c);
             if (!ok) {
-                failr = c;
                 for (size_t j = i + 1; j < queue.size(); ++j) m_queued[queue[j]] = false;
                 return false;
             }
@@ -1723,6 +1760,7 @@ private:
         const Interval nb = known(v, meet(m_bounds[v], iv));
         if (isEmpty(nb)) return false;
         if (nb == m_bounds[v]) return true;
+        if (m_narrowedp) m_narrowedp->emplace_back(v, nb);
         m_trail.push_back({v, m_bounds[v], m_origins[v]});
         m_origins[v] = m_trail.size() - 1;
         m_bounds[v] = nb;
@@ -1733,6 +1771,35 @@ private:
             }
         }
         return true;
+    }
+    // Revise as recorded where from the same bounds, else revise and record it
+    bool recall(int c, std::vector<int>& queue) {
+        if (m_holdsFrom[c] != NATIVE_NO_ORIGIN) return true;  // Narrowing none
+        std::vector<Revision>& revs = m_revisions[c];
+        if (revs.size() <= m_revised[c]) revs.resize(m_revised[c] + 1);
+        Revision& rev = revs[m_revised[c]++];
+        const std::vector<int>& vars = m_prog.m_rootVars[c];
+        bool same = rev.m_made;
+        for (size_t k = 0; same && k < vars.size(); ++k) same = rev.m_from[k] == m_bounds[vars[k]];
+        if (same) {
+            if (rev.m_holds) {
+                m_holdsFrom[c] = m_trail.size();
+                m_holding.push_back(c);
+            }
+            for (const auto& narrowed : rev.m_narrowed) {
+                setBound(narrowed.first, narrowed.second, queue);
+            }
+            return rev.m_ok;
+        }
+        rev.m_made = true;
+        rev.m_from.clear();
+        for (const int v : vars) rev.m_from.push_back(m_bounds[v]);
+        rev.m_narrowed.clear();
+        m_narrowedp = &rev.m_narrowed;
+        rev.m_ok = revise(c, queue);
+        m_narrowedp = nullptr;
+        rev.m_holds = m_holdsFrom[c] != NATIVE_NO_ORIGIN;
+        return rev.m_ok;
     }
     bool revise(int c, std::vector<int>& queue) {
         if (m_holdsFrom[c] != NATIVE_NO_ORIGIN) return true;  // Narrowing none
@@ -1766,7 +1833,7 @@ static constexpr int NATIVE_BUDGET = 4096;  // Value choices of one search befor
 static constexpr int NATIVE_BUDGET_PER_VAR = 16;  // Further value choices per variable
 static constexpr int NATIVE_RESTART_STEPS = 256;  // Steps before the first restart, plus 2/var
 static constexpr int NATIVE_SOFT_SEARCHES = 32;  // Searches relaxing soft constraints
-static constexpr int NATIVE_REPAIR_CHANGES = 512;  // Values a repair may change from the seed
+static constexpr int NATIVE_REPAIR_CHANGES = 128;  // Values a repair may change from the seed
 static constexpr uint8_t NATIVE_SOFT_FAILS = 4;  // Failed repairs in a row before skipping
 static constexpr uint32_t NATIVE_SOFT_RETRY_EVERY = 16;  // Skipped ones are tried this often
 static constexpr size_t NATIVE_SOFT_RECORDS = 4096;  // Layouts remembered
@@ -1824,10 +1891,12 @@ static size_t s_nativeCachedNodes = 0;  // Their nodes
 // Per layout of variables and constraints, the last of them parsed
 static std::unordered_map<size_t, std::shared_ptr<const VlNativeProgram>> s_nativeLasts;
 // Per layout of variables and constraints, the repairs of each soft constraint failed in a row,
-// so one that keeps failing, as a dist pick the hard constraints exclude, is mostly not tried
+// so one that keeps failing, as a dist pick the hard constraints exclude, is mostly not tried;
+// and so the searches with all of them, as where dist picks are rarely all met
 struct VlNativeSoftRecord final {
     std::vector<uint8_t> m_fails;  // Per soft constraint
-    uint32_t m_calls = 0;  // Searches relaxing them
+    uint8_t m_allFails = 0;
+    uint32_t m_calls = 0;
 };
 static std::unordered_map<size_t, VlNativeSoftRecord> s_nativeSoftRecords;
 
@@ -2174,14 +2243,13 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
                 bounds.addConstraint(static_cast<int>(c));
             }
         }
-        int failed;
         for (int v = 0; v < nvars; ++v) {
             if (!bounds.initial(v, knownMasks[v], knownValues[v],
                                 {domains[v].front().first, domains[v].back().second})) {
                 return false;
             }
         }
-        if (!bounds.start(failed)) return false;
+        if (!bounds.start()) return false;
         const size_t startMark = bounds.mark();  // Before it, bounds before any assignment
         // The variable's own values within its bounds
         const auto boundedDomain
@@ -2249,7 +2317,7 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
             if (seedp && x != (*seedp)[v]) --changes;
             varValues[v] = x;
             if (!checked && !consistent(v, level)) return false;
-            if (bounds.narrow(v, {x, x}, failed)) return true;
+            if (bounds.narrow(v, {x, x})) return true;
             // Each constraint narrowing on the way to the wipe-out took part in it
             for (const int c : bounds.culprits()) conflict(level, c);
             bounds.undo(marks[level]);
@@ -2304,6 +2372,7 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
                 // go with may be most of a domain, or the gap of a hull of far apart ranges
                 const auto probe = [&](const VlNativeIntervals& given) {
                     VlNativeIntervals probed = given;
+                    VlNativeIntervals narrowed;
                     ++probes;
                     for (const int c : bounds.constraintsOf(v)) {
                         bool later = false;
@@ -2319,9 +2388,9 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
                         }
                         if (!later) continue;
                         prog.eval(prog.m_cones[c], varValues, values);
-                        VlNativeIntervals narrowed = VlNativeProgram::intersect(
-                            probed, prog.allowed(prog.m_roots[c], v, values));
-                        if (!narrowed.empty()) probed = std::move(narrowed);
+                        VlNativeProgram::intersect(
+                            probed, prog.allowed(prog.m_roots[c], v, values), narrowed);
+                        if (!narrowed.empty()) std::swap(probed, narrowed);
                     }
                     return probed;
                 };
@@ -2494,9 +2563,19 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
         // the highest priority, latest, down, each soft constraint is kept if the solution meets
         // it, or else if a search finds one with it and those kept, while searches remain
         const size_t nsoft = m_softConstraints.size();
+        if (s_nativeSoftRecords.size() > NATIVE_SOFT_RECORDS) s_nativeSoftRecords.clear();
+        VlNativeSoftRecord& record = s_nativeSoftRecords[layout];
+        record.m_fails.resize(nsoft);
+        const bool retry = ++record.m_calls % NATIVE_SOFT_RETRY_EVERY == 0;
         std::vector<bool> softOn(nsoft, true);
         int budget = fullBudget;
-        if (!solve(softOn, false, budget, nullptr, -1)) {
+        const bool allTried = nsoft == 0 || record.m_allFails < NATIVE_SOFT_FAILS || retry;
+        const bool allMet = allTried && solve(softOn, false, budget, nullptr, -1);
+        if (allTried) {
+            record.m_allFails
+                = allMet ? 0 : std::min<uint8_t>(record.m_allFails + 1, NATIVE_SOFT_FAILS);
+        }
+        if (!allMet) {
             std::fill(softOn.begin(), softOn.end(), false);
             // Preferences may lead the search astray where the hard constraints alone do not
             int preferBudget = fullBudget;
@@ -2511,10 +2590,6 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
             // Shared by these searches, which repair the solution so far: as much as finding
             // it took
             int keepBudget = NATIVE_BUDGET + 2 * fullBudget - preferBudget - hardBudget;
-            if (s_nativeSoftRecords.size() > NATIVE_SOFT_RECORDS) s_nativeSoftRecords.clear();
-            VlNativeSoftRecord& record = s_nativeSoftRecords[layout];
-            record.m_fails.resize(nsoft);
-            const bool retry = ++record.m_calls % NATIVE_SOFT_RETRY_EVERY == 0;
             for (size_t i = nsoft; i-- > 0;) {
                 softOn[i] = holds(static_cast<int>(prog.m_nhard + i));
                 // One reading no variable cannot be met by other values
