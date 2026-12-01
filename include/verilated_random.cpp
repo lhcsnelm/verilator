@@ -1047,9 +1047,12 @@ public:
         }
         return r & vlNativeMask(node.m_width);
     }
+    // Evaluate the cone; or with a variable given, the values of the nodes not reading it
+    // being current, only those that may read it
     void eval(const std::vector<int>& cone, const std::vector<uint64_t>& varValues,
-              std::vector<uint64_t>& values) const {
+              std::vector<uint64_t>& values, int var = -1) const {
         for (const int n : cone) {
+            if (var >= 0 && !(m_reads[n] & (1ULL << (var % 64)))) continue;
             const VlNativeNode& node = m_nodes[n];
             const uint64_t a = node.m_args[0] >= 0 ? values[node.m_args[0]] : 0;
             const uint64_t b = node.m_args[1] >= 0 ? values[node.m_args[1]] : 0;
@@ -1765,7 +1768,7 @@ private:
         m_origins[v] = m_trail.size() - 1;
         m_bounds[v] = nb;
         for (const int c : m_varRoots[v]) {
-            if (!m_queued[c]) {
+            if (!m_queued[c] && m_holdsFrom[c] == NATIVE_NO_ORIGIN) {
                 m_queued[c] = true;
                 queue.push_back(c);
             }
@@ -1899,6 +1902,12 @@ struct VlNativeSoftRecord final {
     uint32_t m_calls = 0;
 };
 static std::unordered_map<size_t, VlNativeSoftRecord> s_nativeSoftRecords;
+// Per layout, the last variable order made, and what it was made from
+struct VlNativeOrder final {
+    std::vector<int> m_from;
+    std::vector<int> m_order;
+};
+static std::unordered_map<size_t, VlNativeOrder> s_nativeOrders;
 
 // Whether VERILATOR_SOLVER_NATIVE leaves randomize() to the solver alone
 static bool nativeDisabled() {
@@ -2048,12 +2057,6 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
     std::vector<int> order;
     order.reserve(nvars);
     {
-        std::vector<std::vector<int>> varConstraints(nvars);
-        for (size_t c = 0; c < prog.m_rootVars.size(); ++c) {
-            for (const int v : prog.m_rootVars[c]) {
-                varConstraints[v].push_back(static_cast<int>(c));
-            }
-        }
         std::vector<int> pending(nvars, 0);  // Variables defining it not yet ordered
         std::vector<std::vector<int>> defines(nvars);  // Per variable, those it helps define
         // The variable an equality side is, maybe extended or plus or less a term, or -1
@@ -2087,38 +2090,64 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
             }
         };
         for (size_t c = 0; c < prog.m_nhard; ++c) define(static_cast<int>(c), prog.m_roots[c], -1);
-        std::vector<int> shared(nvars, 0);  // Constraints with a variable already ordered
-        std::vector<bool> touched(prog.m_rootVars.size(), false);
-        std::vector<bool> ordered(nvars, false);
-        // Lowest first: group, layer, still to be defined, fewer shared, wider, later
-        using Entry = std::tuple<int, int, bool, int, int, int>;
-        std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> queue;
-        const auto push = [&](int v) {
-            queue.emplace(groupOf[v], rank[v], pending[v] > 0, -shared[v], vars[v].second, v);
-        };
-        for (int v = 0; v < nvars; ++v) push(v);
-        while (!queue.empty()) {
-            const Entry entry = queue.top();
-            queue.pop();
-            const int v = std::get<5>(entry);
-            if (ordered[v] || std::get<2>(entry) != (pending[v] > 0)
-                || -std::get<3>(entry) != shared[v]) {
-                continue;  // Stale
-            }
-            ordered[v] = true;
-            order.push_back(v);
-            for (const int c : varConstraints[v]) {
-                if (touched[c]) continue;
-                touched[c] = true;
-                for (const int u : prog.m_rootVars[c]) {
-                    if (ordered[u]) continue;
-                    ++shared[u];
-                    push(u);
+        // What the order is made from, which the calls of a layout mostly share
+        std::vector<int> from;
+        for (int v = 0; v < nvars; ++v) {
+            from.push_back(rank[v]);
+            from.push_back(static_cast<int>(defines[v].size()));
+            from.insert(from.end(), defines[v].begin(), defines[v].end());
+        }
+        for (const std::vector<int>& cvars : prog.m_rootVars) {
+            from.push_back(static_cast<int>(cvars.size()));
+            from.insert(from.end(), cvars.begin(), cvars.end());
+        }
+        if (s_nativeOrders.size() > NATIVE_SOFT_RECORDS) s_nativeOrders.clear();
+        VlNativeOrder& last = s_nativeOrders[layout];
+        if (last.m_from == from) {
+            order = last.m_order;
+        } else {
+            std::vector<std::vector<int>> varConstraints(nvars);
+            for (size_t c = 0; c < prog.m_rootVars.size(); ++c) {
+                for (const int v : prog.m_rootVars[c]) {
+                    varConstraints[v].push_back(static_cast<int>(c));
                 }
             }
-            for (const int u : defines[v]) {
-                if (!--pending[u] && !ordered[u]) push(u);
+            std::vector<int> shared(nvars, 0);  // Constraints with a variable already ordered
+            std::vector<bool> touched(prog.m_rootVars.size(), false);
+            std::vector<bool> ordered(nvars, false);
+            // Lowest first: group, layer, still to be defined, fewer shared, wider, later
+            using Entry = std::tuple<int, int, bool, int, int, int>;
+            std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> queue;
+            const auto push = [&](int v) {
+                queue.emplace(groupOf[v], rank[v], pending[v] > 0, -shared[v], vars[v].second,
+                              v);
+            };
+            for (int v = 0; v < nvars; ++v) push(v);
+            while (!queue.empty()) {
+                const Entry entry = queue.top();
+                queue.pop();
+                const int v = std::get<5>(entry);
+                if (ordered[v] || std::get<2>(entry) != (pending[v] > 0)
+                    || -std::get<3>(entry) != shared[v]) {
+                    continue;  // Stale
+                }
+                ordered[v] = true;
+                order.push_back(v);
+                for (const int c : varConstraints[v]) {
+                    if (touched[c]) continue;
+                    touched[c] = true;
+                    for (const int u : prog.m_rootVars[c]) {
+                        if (ordered[u]) continue;
+                        ++shared[u];
+                        push(u);
+                    }
+                }
+                for (const int u : defines[v]) {
+                    if (!--pending[u] && !ordered[u]) push(u);
+                }
             }
+            last.m_from = std::move(from);
+            last.m_order = order;
         }
     }
     std::vector<int> position(nvars);
@@ -2141,26 +2170,13 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
     int listings = 0;
     int listing = 0;  // The listing going on, else 0
     std::vector<int> listedIn(prog.m_roots.size(), 0);  // Per constraint, its listing
-    std::vector<std::vector<int>> readingCones(prog.m_roots.size());  // Then those nodes
-    std::vector<char> readsListed(prog.m_nodes.size());  // Per node of the cone, if it reads it
     const auto evalListed = [&](int c, int v) {
         if (listing && listedIn[c] == listing) {
-            prog.eval(readingCones[c], varValues, values);
+            prog.eval(prog.m_cones[c], varValues, values, v);
             return;
         }
         prog.eval(prog.m_cones[c], varValues, values);
-        if (!listing) return;
-        listedIn[c] = listing;
-        readingCones[c].clear();
-        for (const int n : prog.m_cones[c]) {
-            const VlNativeNode& node = prog.m_nodes[n];
-            readsListed[n]
-                = node.m_op == VlNativeOp::VAR
-                      ? node.m_value == static_cast<uint64_t>(v)
-                      : std::any_of(std::begin(node.m_args), std::end(node.m_args),
-                                    [&](int arg) { return arg >= 0 && readsListed[arg]; });
-            if (readsListed[n]) readingCones[c].push_back(n);
-        }
+        if (listing) listedIn[c] = listing;
     };
     std::string deepest;  // Variable a failed search got stuck before
     using Completes = std::vector<std::vector<int>>;
@@ -2222,6 +2238,11 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
                            const std::vector<uint64_t>* seedp, int group) {
         if (!hardOk) return false;
         const size_t nconstraints = prog.m_roots.size();
+        // Those of other groups are left out, as no constraint reads variables of two
+        const auto searched = [&](size_t c) {
+            const std::vector<int>& cvars = prog.m_rootVars[c];
+            return group < 0 || cvars.empty() || groupOf[cvars[0]] == group;
+        };
         // As the hard ones, the soft constraints on, and per variable, the others preferred
         Completes completes(nvars);
         Narrows narrows(nvars);
@@ -2229,6 +2250,7 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
         std::vector<std::vector<int>> prefers(nvars);
         for (size_t c = prog.m_nhard; c < nconstraints; ++c) {
             const std::vector<int>& cvars = prog.m_rootVars[c];
+            if (!searched(c)) continue;
             if (softOn[c - prog.m_nhard]) {
                 if (!place(static_cast<int>(c), completes, narrows, domains)) return false;
             } else if (prefer && !cvars.empty()) {
@@ -2239,11 +2261,12 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
         }
         bounds.reset();
         for (size_t c = 0; c < nconstraints; ++c) {
-            if (c < prog.m_nhard || softOn[c - prog.m_nhard]) {
+            if ((c < prog.m_nhard || softOn[c - prog.m_nhard]) && searched(c)) {
                 bounds.addConstraint(static_cast<int>(c));
             }
         }
         for (int v = 0; v < nvars; ++v) {
+            if (group >= 0 && groupOf[v] != group) continue;
             if (!bounds.initial(v, knownMasks[v], knownValues[v],
                                 {domains[v].front().first, domains[v].back().second})) {
                 return false;
@@ -2301,12 +2324,11 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
             }
             return true;
         };
-        // Depth-first over the order; candidates per level of an enumerated variable. A level
-        // left without values jumps back to the latest level it conflicted with, which takes
-        // on its other conflicts.
-        std::vector<std::vector<uint64_t>> candidates(nvars);
-        std::vector<std::vector<uint64_t>> preferreds(nvars);  // Those meeting its preferences
-        std::vector<bool> deferred(nvars);  // Per variable, its lists not yet made
+        // Depth-first over the order; per level of an enumerated variable, its values not yet
+        // tried, and those tried that only its preferences exclude. A level left without values
+        // jumps back to the latest level it conflicted with, which takes on its other conflicts.
+        std::vector<std::vector<uint64_t>> untried(nvars);
+        std::vector<std::vector<uint64_t>> unpreferred(nvars);
         const auto preferred
             = [&](int v) { return std::all_of(prefers[v].begin(), prefers[v].end(), holds); };
         // Assign the value, narrowing the bounds through the constraints; false on a conflict.
@@ -2395,61 +2417,48 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
                     return probed;
                 };
                 if (narrow) {
-                    // Every value the variable's constraints allow, then one at random
-                    const auto list = [&] {
-                        candidates[v].clear();
-                        preferreds[v].clear();
-                        listing = ++listings;
+                    // Its values in random order, the saved one first, each checked only when
+                    // drawn, as most levels take one of the first; those its constraints allow
+                    // but its preferences do not are kept, in drawn order, for when none is left
+                    std::vector<uint64_t>& xs = untried[v];
+                    std::vector<uint64_t>& unpreferredXs = unpreferred[v];
+                    if (entering) {
+                        xs.clear();
+                        unpreferredXs.clear();
                         for (const auto& iv : bounded) {
                             for (uint64_t x = iv.first;; ++x) {
-                                varValues[v] = x;
-                                if (((x ^ knownValues[v]) & knownMasks[v]) == 0
-                                    && consistent(v, level)) {
-                                    (preferred(v) ? preferreds[v] : candidates[v]).push_back(x);
+                                if (((x ^ knownValues[v]) & knownMasks[v]) == 0) {
+                                    xs.push_back(x);
                                 }
                                 if (x == iv.second) break;
                             }
                         }
-                        listing = 0;
-                    };
-                    if (entering) {
-                        // A saved value allowed and preferred is taken first, so the others are
-                        // listed only if it fails, or when the search comes back
-                        deferred[v] = false;
-                        const uint64_t x = saved[v];
-                        if (hasSaved[v] && vlNativeContains(bounded, x)
-                            && ((x ^ knownValues[v]) & knownMasks[v]) == 0) {
-                            varValues[v] = x;
-                            if (consistent(v, level) && preferred(v)) {
-                                deferred[v] = true;
-                                found = assign(v, level, x, true);
-                            }
-                        }
-                        if (!deferred[v]) list();
                     }
-                    if (deferred[v] && !found) {
-                        deferred[v] = false;
-                        list();
-                        std::vector<uint64_t>& xs = preferreds[v];
-                        const auto it = std::find(xs.begin(), xs.end(), saved[v]);
+                    listing = ++listings;
+                    bool savedFirst = entering && hasSaved[v];
+                    while (!found && !xs.empty()) {
+                        auto it = xs.end();
+                        if (savedFirst) {
+                            savedFirst = false;
+                            it = std::find(xs.begin(), xs.end(), saved[v]);
+                        }
+                        if (it == xs.end()) it = xs.begin() + vlNativeBelowEq(rngr, xs.size() - 1);
+                        const uint64_t x = *it;
                         *it = xs.back();
                         xs.pop_back();
-                    }
-                    for (std::vector<uint64_t>* const xsp : {&preferreds[v], &candidates[v]}) {
-                        std::vector<uint64_t>& xs = *xsp;
-                        const auto it = std::find(xs.begin(), xs.end(), saved[v]);
-                        if (entering && hasSaved[v] && !found && it != xs.end()) {
-                            *it = xs.back();
-                            xs.pop_back();
-                            found = assign(v, level, saved[v], true);
-                        }
-                        while (!found && !xs.empty()) {
-                            const size_t k = vlNativeBelowEq(rngr, xs.size() - 1);
-                            const uint64_t x = xs[k];
-                            xs[k] = xs.back();
-                            xs.pop_back();
+                        varValues[v] = x;
+                        if (!consistent(v, level)) continue;
+                        if (preferred(v)) {
                             found = assign(v, level, x, true);
+                        } else {
+                            unpreferredXs.push_back(x);
                         }
+                    }
+                    listing = 0;
+                    while (!found && !unpreferredXs.empty()) {
+                        const uint64_t x = unpreferredXs.front();
+                        unpreferredXs.erase(unpreferredXs.begin());
+                        found = assign(v, level, x, true);
                     }
                 } else {
                     // The values the constraints allow given the other variables, where they are
