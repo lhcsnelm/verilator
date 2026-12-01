@@ -767,6 +767,15 @@ private:
         namer += '[' + std::to_string(m_nodes[index].m_value) + ']';
         return true;
     }
+    // Pass over one term
+    void skipTerm() {
+        int depth = 0;
+        do {
+            const std::string tok = token();
+            if (tok.empty()) return;
+            depth += (tok == "(") - (tok == ")");
+        } while (depth > 0);
+    }
     // One term; -1 where unsupported
     int term() {
         const std::string tok = token();
@@ -811,6 +820,17 @@ private:
             if (m_pos < m_textp->size() && (*m_textp)[m_pos] == ')') {
                 ++m_pos;
                 break;
+            }
+            // The side a constant condition does not take is not read, as it may be of no
+            // element: so where a foreach body's guard excludes an index
+            if (args.size() == 1 && (head == "=>" || head == "ite")
+                && m_nodes[args[0]].m_op == VlNativeOp::CONST) {
+                const bool taken = m_nodes[args[0]].m_value;  // The first of the sides
+                if (!taken) skipTerm();
+                const int side
+                    = !taken && head == "=>" ? add(VlNativeOp::CONST, 1, -1, -1, -1, 1) : term();
+                if (taken && head == "ite") skipTerm();
+                return side < 0 || token() != ")" ? -1 : side;
             }
             const int arg = term();
             if (arg < 0) return -1;
@@ -1588,7 +1608,12 @@ class VlNativeBounds final {
         // t = a + b and t = a - b modulo 2^width: an operand is t less or plus the other where
         // that cannot wrap, which holds whether or not the operation itself wraps
         case VlNativeOp::BVADD: {
+            // Where the operands' sum cannot wrap either, t less the other is exact, and not
+            // below 0, so an operand is bounded even while the other is not yet a value
+            const bool exact = m_fwd[an].second <= mask - m_fwd[bn].second;
             const auto minus = [&](const Interval& o) {  // t - o, if it cannot go below 0
+                if (exact && t.second < o.first) return Interval{1, 0};
+                if (exact && t.first < o.second) return Interval{0, t.second - o.first};
                 return t.first >= o.second ? Interval{t.first - o.second, t.second - o.first}
                                            : Interval{0, mask};
             };
@@ -2069,7 +2094,8 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
             }
             return -1;
         };
-        // Equalities, also those implied and conjoined, define their first side's variable
+        // Equalities, also those implied and conjoined, define their first side's variable;
+        // but for those of two variables, of which either follows from the other
         const std::function<void(int, int, int)> define = [&](int c, int n, int guard) {
             const VlNativeNode& node = prog.m_nodes[n];
             if (node.m_op == VlNativeOp::IMPLIES) {
@@ -2079,7 +2105,10 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
                 define(c, node.m_args[1], guard);
             } else if (node.m_op == VlNativeOp::EQ) {
                 const int v = sideVar(node.m_args[0]);
-                if (v < 0 || prog.reads(node.m_args[1], v)) return;
+                if (v < 0 || prog.m_nodes[node.m_args[1]].m_op == VlNativeOp::VAR
+                    || prog.reads(node.m_args[1], v)) {
+                    return;
+                }
                 for (const int u : prog.m_rootVars[c]) {
                     if (u == v || !(prog.reads(n, u) || (guard >= 0 && prog.reads(guard, u)))) {
                         continue;
