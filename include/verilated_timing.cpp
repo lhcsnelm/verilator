@@ -288,6 +288,8 @@ bool VlDynamicTriggerScheduler::evaluate() {
         m_anyTriggered = false;
         m_suspended.clear();
         m_suspendedReads.clear();
+        m_suspendedChecks.clear();
+        m_postChecks.clear();
         m_evaluated.clear();
         m_triggered.clear();
         m_triggeredWrites.clear();
@@ -296,8 +298,35 @@ bool VlDynamicTriggerScheduler::evaluate() {
     }
     m_anyTriggered = false;
     VL_DEBUG_IF(dump(););
-    std::swap(m_suspended, m_evaluated);
-    std::swap(m_suspendedReads, m_evaluatedReads);
+    // Check the triggers that can be checked without resuming, keeping those not set in place
+    size_t kept = 0;
+    for (size_t i = 0; i < m_suspended.size(); ++i) {
+        const Check check = m_suspendedChecks[i];
+        if (!check.m_awaitp || m_suspended[i].killed()) {
+            m_evaluated.push_back(std::move(m_suspended[i]));
+            m_evaluatedReads.push_back(m_suspendedReads[i]);
+            continue;
+        }
+        const bool set = check.m_checkp(check.m_awaitp);
+        if (check.m_postp) m_postChecks.push_back(check);
+        if (!set) {
+            if (kept != i) {
+                m_suspended[kept] = std::move(m_suspended[i]);
+                m_suspendedReads[kept] = m_suspendedReads[i];
+                m_suspendedChecks[kept] = check;
+            }
+            ++kept;
+        } else if (check.m_postp) {  // Resumed after the post update step
+            m_post.push_back(std::move(m_suspended[i]));
+        } else {
+            m_evaluated.push_back(std::move(m_suspended[i]));
+            m_evaluatedReads.push_back(m_suspendedReads[i]);
+        }
+    }
+    m_suspended.erase(m_suspended.begin() + kept, m_suspended.end());
+    m_suspendedReads.resize(kept);
+    m_suspendedChecks.resize(kept);
+    // Resume the others, which may suspend again to await evaluation
     for (size_t i = 0; i < m_evaluated.size(); ++i) {
         m_evaluatedWrite = firstWrite(m_evaluatedReads[i]);
         m_evaluated[i].resume();
@@ -317,9 +346,12 @@ void VlDynamicTriggerScheduler::doPostUpdates() {
                     susp.dump();
                 });
     if (VL_UNLIKELY(Verilated::threadContextp()->gotFinish())) {
+        m_postChecks.clear();
         m_post.clear();
         return;
     }
+    for (const Check& check : m_postChecks) check.m_postp(check.m_awaitp);
+    m_postChecks.clear();
     for (auto& coro : m_post) coro.resume();
     m_post.clear();
 }

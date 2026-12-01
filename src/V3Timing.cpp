@@ -1289,9 +1289,7 @@ class TimingControlVisitor final : public VNVisitor {
             // Finally, await the resumption step in 'act'
             AstCAwait* const awaitResumep = awaitEvalp->cloneTree(false);
             VN_AS(awaitResumep->exprp(), CMethodHard)->method(VCMethod::SCHED_RESUMPTION);
-            if (readBits) {
-                evalMethodp->addPinsp(new AstConst{flp, AstConst::Unsized64{}, readBits});
-            }
+            evalMethodp->addPinsp(new AstConst{flp, AstConst::Unsized64{}, readBits});
             AstNode::addNext<AstNodeStmt, AstNodeStmt>(loopp, awaitResumep);
             // Replace the event control with one explicit stmt chain:
             //   init -> [inits] -> [optional destructive pre-clears] -> loop -> awaitResumption

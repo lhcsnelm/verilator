@@ -143,6 +143,7 @@ public:
     }
     // Resume the coroutine if the handle isn't null and the process isn't killed
     void resume();
+    bool killed() const { return m_process && m_process->isKilled(); }
 #ifdef VL_DEBUG
     void dump() const;
 #endif
@@ -333,11 +334,19 @@ public:
 class VlDynamicTriggerScheduler final {
     // TYPES
     using VlCoroutineVec = std::vector<VlCoroutineHandle>;
+    // Check of a trigger, in the frame of the coroutine awaiting it, called instead of resuming
+    struct Check final {
+        void* m_awaitp;  // Awaitable holding the check, or null if checked once resumed
+        bool (*m_checkp)(void*);  // Calls the check, returning if the trigger is set
+        void (*m_postp)(void*);  // Calls the post update step, or null if none
+    };
 
     // MEMBERS
     bool m_anyTriggered = false;  // If true, at least one trigger was set
     VlCoroutineVec m_suspended;  // Suspended coroutines awaiting trigger evaluation
     std::vector<uint64_t> m_suspendedReads;  // Bits of the variables each in m_suspended reads
+    std::vector<Check> m_suspendedChecks;  // Check of the trigger each in m_suspended awaits
+    std::vector<Check> m_postChecks;  // Checks awaiting the post update step
     VlCoroutineVec m_evaluated;  // Coroutines currently being evaluated (for evaluate())
     std::vector<uint64_t> m_evaluatedReads;  // Bits of the variables each in m_evaluated reads
     VlCoroutineVec m_triggered;  // Coroutines whose triggers were set, and are awaiting resumption
@@ -395,8 +404,46 @@ public:
                     int lineno, uint64_t reads = 0) {
         VL_DEBUG_IF(VL_DBG_MSGF("         Suspending process waiting for %s at %s:%d\n",
                                 eventDescription, filename, lineno););
-        m_suspendedReads.push_back(reads);  // The coroutine is added by the co_await that follows
+        // The coroutine is added by the co_await that follows
+        m_suspendedReads.push_back(reads);
+        m_suspendedChecks.push_back({nullptr, nullptr, nullptr});
         return awaitable(process, m_suspended, filename, lineno);
+    }
+    // As above, but the scheduler calls 'check' to evaluate the trigger, then 'post' in the post
+    // update step, resuming the coroutine only once the check returns true
+    template <typename T_Check, typename T_Post = std::nullptr_t>
+    auto evaluation(VlProcessRef process, const char* eventDescription, const char* filename,
+                    int lineno, uint64_t reads, T_Check&& check, T_Post&& post = nullptr) {
+        VL_DEBUG_IF(VL_DBG_MSGF("         Suspending process waiting for %s at %s:%d\n",
+                                eventDescription, filename, lineno););
+        struct Awaitable final {
+            VlDynamicTriggerScheduler& sched;
+            VlProcessRef process;  // Data of the suspended process, null if not needed
+            VlFileLineDebug fileline;
+            uint64_t reads;  // Bits of the variables the trigger reads
+            T_Check check;  // Kept in the coroutine frame while suspended
+            T_Post post;
+
+            bool await_ready() const { return false; }  // Always suspend
+            void await_suspend(std::coroutine_handle<VlPromise> coro) {
+                sched.m_suspended.emplace_back(coro, std::move(process), fileline);
+                sched.m_suspendedReads.push_back(reads);
+                Check entry{this, nullptr, nullptr};
+                entry.m_checkp
+                    = [](void* awaitp) { return static_cast<Awaitable*>(awaitp)->check(); };
+                if constexpr (!std::is_same<T_Post, std::nullptr_t>::value) {
+                    entry.m_postp = [](void* awaitp) { static_cast<Awaitable*>(awaitp)->post(); };
+                }
+                sched.m_suspendedChecks.push_back(entry);
+            }
+            void await_resume() const {}
+        };
+        return Awaitable{*this,
+                         std::move(process),
+                         VlFileLineDebug{filename, lineno},
+                         reads,
+                         std::forward<T_Check>(check),
+                         std::forward<T_Post>(post)};
     }
     // Used by coroutines for co_awaiting the trigger post update step
     auto postUpdate(VlProcessRef process, const char* eventDescription, const char* filename,

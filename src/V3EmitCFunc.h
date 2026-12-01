@@ -128,6 +128,8 @@ class EmitCFunc VL_NOT_FINAL : public EmitCConstInit {
     AstVarRef* m_wideTempRefp = nullptr;  // Variable that _WW macros should be setting
     std::unordered_map<AstJumpBlock*, size_t> m_labelNumbers;  // Label numbers for AstJumpBlocks
     bool m_createdScopeHash = false;  // Already created a scope hash
+    // Test of the dynamic trigger loop whose evaluation call takes the rest of the loop
+    const AstLoopTest* m_dynTrigTestp = nullptr;
 
 protected:
     VL_DEFINE_DEBUG_FUNCTIONS;
@@ -1012,6 +1014,23 @@ public:
             if (comma) puts(", ");
             iterateConst(nodep->withp());
         }
+        if (m_dynTrigTestp && nodep->method() == VCMethod::SCHED_EVALUATION) {
+            // The scheduler calls the trigger check, resuming the process only once it is set
+            const AstLoopTest* const testp = m_dynTrigTestp;
+            VL_RESTORER(m_dynTrigTestp);
+            m_dynTrigTestp = nullptr;
+            puts(", [&]() -> bool {\n");
+            AstNode* stmtp = testp->nextp()->nextp();
+            for (; stmtp && !VN_IS(stmtp, CAwait); stmtp = stmtp->nextp()) iterateConst(stmtp);
+            puts("return !(");
+            iterateConst(testp->condp());
+            puts(");\n}");
+            if (stmtp) {  // Then the post update step, after the checks of all triggers
+                puts(", [&]() {\n");
+                iterateAndNextConstNull(stmtp->nextp());
+                puts("}");
+            }
+        }
         puts(")");
     }
     void visit(AstCFuncHard* nodep) override {
@@ -1401,6 +1420,26 @@ public:
         // Emit
         putns(nodep, "goto __Vlabel" + std::to_string(n) + ";\n");
     }
+    static bool isSchedAwait(const AstNode* nodep, VCMethod method) {
+        const AstCAwait* const awaitp = VN_CAST(nodep, CAwait);
+        const AstCMethodHard* const callp
+            = awaitp ? VN_CAST(awaitp->exprp(), CMethodHard) : nullptr;
+        return callp && callp->method() == method;
+    }
+    // True if the loop awaits the evaluation of a dynamic trigger, then checks it, awaiting at
+    // most the post update step
+    static bool isDynamicTriggerLoop(const AstLoopTest* testp) {
+        if (!isSchedAwait(testp->nextp(), VCMethod::SCHED_EVALUATION)) return false;
+        bool postUpdate = false;
+        for (const AstNode* stmtp = testp->nextp()->nextp(); stmtp; stmtp = stmtp->nextp()) {
+            if (!postUpdate && isSchedAwait(stmtp, VCMethod::SCHED_POST_UPDATE)) {
+                postUpdate = true;
+            } else if (stmtp->exists([](const AstCAwait*) { return true; })) {
+                return false;
+            }
+        }
+        return true;
+    }
     void visit(AstLoop* nodep) override {
         UASSERT_OBJ(!nodep->contsp(), nodep, "'contsp' only used before LinkJump");
         VL_RESTORER(m_createdScopeHash);
@@ -1409,7 +1448,13 @@ public:
             putns(nodep, "while (");
             iterateConst(testp->condp());
             puts(") {\n");
-            iterateAndNextConstNull(testp->nextp());
+            if (isDynamicTriggerLoop(testp)) {
+                VL_RESTORER(m_dynTrigTestp);
+                m_dynTrigTestp = testp;
+                iterateConst(testp->nextp());
+            } else {
+                iterateAndNextConstNull(testp->nextp());
+            }
             puts("}\n");
             return;
         }
