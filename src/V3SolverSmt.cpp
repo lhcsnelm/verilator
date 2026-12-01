@@ -4716,6 +4716,7 @@ public:
         }
         {
             std::vector<AstCMethodHard*> sizeMethodps;
+            std::unordered_set<const AstVar*> sizedArrays;  // Arrays bounded and resized here
             capturedTreep->foreachAndNext([&](AstCMethodHard* methodp) {
                 if ((methodp->method() == VCMethod::DYN_SIZE
                      || methodp->method() == VCMethod::ASSOC_SIZE)
@@ -4758,8 +4759,9 @@ public:
                                                             methodp->findIntDType(), wasCreated);
                 // arrVarp and sizeVarp may live in a base class when the
                 // array is inherited; route VarRefs through their declaring
-                // class so V3Scope can resolve them.
-                if (wasCreated) {
+                // class so V3Scope can resolve them. Each with-block resizes the array, also
+                // when the size variable came from another one.
+                if (sizedArrays.insert(arrVarp).second) {
                     AstNodeExpr* const resizeVarRefp = buildMemberRefExprp(rootExprp, arrVarp);
                     AstNodeExpr* const sizeExprp = buildMemberRefExprp(rootExprp, sizeVarp);
                     // Append size >= 0 constraint so ConstraintExprVisitor processes it
