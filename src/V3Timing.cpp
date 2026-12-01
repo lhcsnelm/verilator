@@ -880,17 +880,7 @@ class TimingControlVisitor final : public VNVisitor {
         joinp->dtypeSetVoid();
         addProcessInfo(joinp);
         addDebugInfo(joinp);
-        AstCAwait* const joinAwaitp = new AstCAwait{flp, joinp};
-        forkp->addNextHere(joinAwaitp);
-        // The parent blocks at the join, so resumes after the processes already resumed, also
-        // when the forked processes complete without blocking (IEEE 1800-2023 9.3.2)
-        AstCMethodHard* const yieldp = new AstCMethodHard{
-            flp, new AstVarRef{flp, getCreateDynamicTriggerScheduler(), VAccess::WRITE},
-            VCMethod::SCHED_YIELD};
-        yieldp->dtypeSetVoid();
-        addProcessInfo(yieldp);
-        addDebugInfo(yieldp);
-        joinAwaitp->addNextHere(new AstCAwait{flp, yieldp, getCreateDynamicTriggerSenTree()});
+        forkp->addNextHere(new AstCAwait{flp, joinp});
     }
 
     // `procp` shall be a NodeProcedure/CFunc/ForkItem, in which the vars from `varsp` are placed.

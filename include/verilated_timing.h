@@ -345,7 +345,6 @@ class VlDynamicTriggerScheduler final {
     uint64_t m_evaluatedWrite = 0;  // Write that may have set the trigger being evaluated, or 0
     VlCoroutineVec m_post;  // Coroutines awaiting the post update step (only relevant for triggers
                             // with destructive post updates, e.g. named events)
-    VlCoroutineVec m_yielded;  // Coroutines to resume in the next 'act' iteration
     static thread_local uint64_t t_writes;  // Number of first writes since evaluated
     static thread_local uint64_t t_writtenBits;  // Bits of the variables written since evaluated
     static thread_local uint64_t t_firstWrites[64];  // Number of the first write of each bit
@@ -414,12 +413,6 @@ public:
                                 eventDescription, filename, lineno););
         m_triggeredWrites.push_back(m_evaluatedWrite);
         return awaitable(process, m_triggered, filename, lineno);
-    }
-    // Used by coroutines for co_awaiting resumption after the processes already resumed, as
-    // from the end of the active region queue
-    auto yield(VlProcessRef process, const char* filename, int lineno) {
-        VL_DEBUG_IF(VL_DBG_MSGF("         Process yielding at %s:%d\n", filename, lineno););
-        return awaitable(process, m_yielded, filename, lineno);
     }
 };
 

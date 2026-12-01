@@ -292,15 +292,9 @@ bool VlDynamicTriggerScheduler::evaluate() {
         m_triggered.clear();
         m_triggeredWrites.clear();
         m_post.clear();
-        m_yielded.clear();
         return false;
     }
-    m_anyTriggered = !m_yielded.empty();
-    for (VlCoroutineHandle& coro : m_yielded) {
-        m_triggered.push_back(std::move(coro));
-        m_triggeredWrites.push_back(0);
-    }
-    m_yielded.clear();
+    m_anyTriggered = false;
     VL_DEBUG_IF(dump(););
     std::swap(m_suspended, m_evaluated);
     std::swap(m_suspendedReads, m_evaluatedReads);
