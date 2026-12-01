@@ -438,12 +438,8 @@ public:
             }
             void await_resume() const {}
         };
-        return Awaitable{*this,
-                         std::move(process),
-                         VlFileLineDebug{filename, lineno},
-                         reads,
-                         std::forward<T_Check>(check),
-                         std::forward<T_Post>(post)};
+        return Awaitable{*this, std::move(process),           VlFileLineDebug{filename, lineno},
+                         reads, std::forward<T_Check>(check), std::forward<T_Post>(post)};
     }
     // Used by coroutines for co_awaiting the trigger post update step
     auto postUpdate(VlProcessRef process, const char* eventDescription, const char* filename,
