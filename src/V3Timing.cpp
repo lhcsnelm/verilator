@@ -603,9 +603,9 @@ class TimingControlVisitor final : public VNVisitor {
             if (selp->access().isWriteOrRW() && !isMemberBase(selp)) markWrite(selp, selp->varp());
         });
         for (const auto& pair : stmtBits) {
-            pair.first->addNextHere(new AstCStmt{
-                pair.first->fileline(),
-                "VlDynamicTriggerScheduler::written(" + std::to_string(pair.second) + "ULL);"});
+            pair.first->addNextHere(
+                new AstCStmt{pair.first->fileline(), "VlDynamicTriggerScheduler::written("
+                                                         + std::to_string(pair.second) + "ULL);"});
         }
     }
     // Bit marking writes of a variable read by triggers, shared by every 64th variable
