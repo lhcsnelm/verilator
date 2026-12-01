@@ -2119,8 +2119,7 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
             using Entry = std::tuple<int, int, bool, int, int, int>;
             std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> queue;
             const auto push = [&](int v) {
-                queue.emplace(groupOf[v], rank[v], pending[v] > 0, -shared[v], vars[v].second,
-                              v);
+                queue.emplace(groupOf[v], rank[v], pending[v] > 0, -shared[v], vars[v].second, v);
             };
             for (int v = 0; v < nvars; ++v) push(v);
             while (!queue.empty()) {
