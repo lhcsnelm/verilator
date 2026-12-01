@@ -326,7 +326,9 @@ public:
 //    co_await __VdynSched.resumption();
 // The coroutines get resumed at trigger evaluation time, evaluate their local triggers, optionally
 // await the post update step, and if the trigger is set, await proper resumption in the 'act' eval
-// step.
+// step. Coroutines resume in the order of the first writes since evaluated of the variables their
+// triggers read, as a simulator resumes a process waiting on a variable when it changes. Each such
+// variable has one of 64 bits; code writing one calls written() with its bit.
 
 class VlDynamicTriggerScheduler final {
     // TYPES
@@ -335,12 +337,21 @@ class VlDynamicTriggerScheduler final {
     // MEMBERS
     bool m_anyTriggered = false;  // If true, at least one trigger was set
     VlCoroutineVec m_suspended;  // Suspended coroutines awaiting trigger evaluation
+    std::vector<uint64_t> m_suspendedReads;  // Bits of the variables each in m_suspended reads
     VlCoroutineVec m_evaluated;  // Coroutines currently being evaluated (for evaluate())
+    std::vector<uint64_t> m_evaluatedReads;  // Bits of the variables each in m_evaluated reads
     VlCoroutineVec m_triggered;  // Coroutines whose triggers were set, and are awaiting resumption
+    std::vector<uint64_t> m_triggeredWrites;  // Write that set each trigger in m_triggered, or 0
+    uint64_t m_evaluatedWrite = 0;  // Write that may have set the trigger being evaluated, or 0
     VlCoroutineVec m_post;  // Coroutines awaiting the post update step (only relevant for triggers
                             // with destructive post updates, e.g. named events)
+    static thread_local uint64_t t_writes;  // Number of first writes since evaluated
+    static thread_local uint64_t t_writtenBits;  // Bits of the variables written since evaluated
+    static thread_local uint64_t t_firstWrites[64];  // Number of the first write of each bit
 
     // METHODS
+    // Number of the first write since evaluated of any of the given variable bits, 0 if none
+    static uint64_t firstWrite(uint64_t reads);
     auto awaitable(VlProcessRef process, VlCoroutineVec& queue, const char* filename, int lineno) {
         struct Awaitable final {
             VlProcessRef process;  // Data of the suspended process, null if not needed
@@ -359,6 +370,16 @@ class VlDynamicTriggerScheduler final {
 public:
     // Evaluates all dynamic triggers (resumed coroutines that co_await evaluation())
     bool evaluate();
+    // Called after writing variables read by triggers, given by their bits
+    static void written(uint64_t bits) {
+        bits &= ~t_writtenBits;
+        if (VL_LIKELY(!bits)) return;
+        t_writtenBits |= bits;
+        ++t_writes;
+        for (int i = 0; bits; ++i, bits >>= 1) {
+            if (bits & 1) t_firstWrites[i] = t_writes;
+        }
+    }
     // Called by coroutines that evaluate triggers to notify the scheduler if any triggers were set
     void anyTriggered(bool triggered) { m_anyTriggered = m_anyTriggered || triggered; }
     // Runs post updates for all dynamic triggers (resumes coroutines that co_await postUpdate())
@@ -368,11 +389,13 @@ public:
 #ifdef VL_DEBUG
     void dump() const;
 #endif
-    // Used by coroutines for co_awaiting trigger evaluation
+    // Used by coroutines for co_awaiting trigger evaluation, given the bits of the variables the
+    // trigger reads if it has no destructive post updates
     auto evaluation(VlProcessRef process, const char* eventDescription, const char* filename,
-                    int lineno) {
+                    int lineno, uint64_t reads = 0) {
         VL_DEBUG_IF(VL_DBG_MSGF("         Suspending process waiting for %s at %s:%d\n",
                                 eventDescription, filename, lineno););
+        m_suspendedReads.push_back(reads);  // The coroutine is added by the co_await that follows
         return awaitable(process, m_suspended, filename, lineno);
     }
     // Used by coroutines for co_awaiting the trigger post update step
@@ -388,6 +411,7 @@ public:
                     int lineno) {
         VL_DEBUG_IF(VL_DBG_MSGF("         Process waiting for %s at %s:%d awaiting resumption\n",
                                 eventDescription, filename, lineno););
+        m_triggeredWrites.push_back(m_evaluatedWrite);
         return awaitable(process, m_triggered, filename, lineno);
     }
 };

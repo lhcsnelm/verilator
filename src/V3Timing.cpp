@@ -570,6 +570,8 @@ class TimingControlVisitor final : public VNVisitor {
     AstVarScope* m_dynamicSchedp = nullptr;  // Global dynamic trigger scheduler
     AstSenTree* m_delaySensesp = nullptr;  // Domain to trigger if a delayed coroutine is resumed
     AstSenTree* m_dynamicSensesp = nullptr;  // Domain to trigger if a dynamic trigger is set
+    // Variables read by dynamic triggers, and the bit marking their writes
+    std::unordered_map<const AstVar*, uint64_t> m_readVarBits;
 
     // Other
     SenTreeFinder m_finder{m_netlistp};  // Sentree finder and uniquifier
@@ -582,6 +584,40 @@ class TimingControlVisitor final : public VNVisitor {
     size_t m_statSuspendableProcs = 0;  // Number of suspendable processes
 
     // METHODS
+    // Tell the dynamic trigger scheduler after each statement writing a variable read by its
+    // triggers, so it can resume them in the order of the writes. Other writes, such as through a
+    // 'ref' argument, are not ordered.
+    void markReadVarWrites() {
+        std::map<AstNodeStmt*, uint64_t> stmtBits;  // Bits of the variables each statement writes
+        const auto markWrite = [&](AstNode* nodep, const AstVar* varp) {
+            const auto it = m_readVarBits.find(varp);
+            if (it == m_readVarBits.end()) return;
+            while (nodep && !VN_IS(nodep, NodeStmt)) nodep = nodep->aboveLoopp();
+            AstNodeStmt* const stmtp = VN_CAST(nodep, NodeStmt);
+            if (stmtp && !VN_IS(stmtp, AssignW)) stmtBits[stmtp] |= it->second;
+        };
+        m_netlistp->foreach([&](AstNodeVarRef* refp) {
+            if (refp->access().isWriteOrRW() && !isMemberBase(refp)) markWrite(refp, refp->varp());
+        });
+        m_netlistp->foreach([&](AstMemberRef* selp) {
+            if (selp->access().isWriteOrRW() && !isMemberBase(selp)) markWrite(selp, selp->varp());
+        });
+        for (const auto& pair : stmtBits) {
+            pair.first->addNextHere(new AstCStmt{
+                pair.first->fileline(),
+                "VlDynamicTriggerScheduler::written(" + std::to_string(pair.second) + "ULL);"});
+        }
+    }
+    // Bit marking writes of a variable read by triggers, shared by every 64th variable
+    uint64_t readVarBit(const AstVar* varp) {
+        const uint64_t bit = 1ULL << (m_readVarBits.size() % 64);
+        return m_readVarBits.emplace(varp, bit).first->second;
+    }
+    // True if the expression is only dereferenced to access a member
+    static bool isMemberBase(const AstNodeExpr* nodep) {
+        const AstMemberRef* const parentp = VN_CAST(nodep->backp(), MemberRef);
+        return parentp && parentp->fromp() == nodep;
+    }
     // Transform an assignment with an intra timing control into a timing control with the
     // assignment under it
     AstNodeStmt* factorOutTimingControl(AstNodeAssign* nodep) const {
@@ -1211,6 +1247,17 @@ class TimingControlVisitor final : public VNVisitor {
             // conservative pre-clear once before entering the wait loop so stale state from a
             // previous wait does not cause an immediate false-positive trigger.
             const bool hasDestructivePostUpdates = !senResults.m_destructivePostUpdates.empty();
+            // The trigger resumes ordered by the first writes of the variables it reads, unless
+            // it awaits the post update step, which does not keep that order
+            uint64_t readBits = 0;
+            if (!hasDestructivePostUpdates) {
+                sentreep->foreach([&](const AstNodeVarRef* refp) {
+                    if (!isMemberBase(refp)) readBits |= readVarBit(refp->varp());
+                });
+                sentreep->foreach([&](const AstMemberRef* selp) {
+                    if (!isMemberBase(selp)) readBits |= readVarBit(selp->varp());
+                });
+            }
             // Create the trigger eval loop, which will await the evaluation step and check the
             // trigger
             AstNodeExpr* const condp
@@ -1241,6 +1288,9 @@ class TimingControlVisitor final : public VNVisitor {
             // Finally, await the resumption step in 'act'
             AstCAwait* const awaitResumep = awaitEvalp->cloneTree(false);
             VN_AS(awaitResumep->exprp(), CMethodHard)->method(VCMethod::SCHED_RESUMPTION);
+            if (readBits) {
+                evalMethodp->addPinsp(new AstConst{flp, AstConst::Unsized64{}, readBits});
+            }
             AstNode::addNext<AstNodeStmt, AstNodeStmt>(loopp, awaitResumep);
             // Replace the event control with one explicit stmt chain:
             //   init -> [inits] -> [optional destructive pre-clears] -> loop -> awaitResumption
@@ -1585,6 +1635,7 @@ public:
     explicit TimingControlVisitor(AstNetlist* nodep)
         : m_netlistp{nodep} {
         iterate(nodep);
+        if (!m_readVarBits.empty()) markReadVarWrites();
 
         // If there is no static #0 in the design, but an unknown delay was found,
         // and the user did not specify preference, then warn on all unknown delays

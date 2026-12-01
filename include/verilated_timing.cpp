@@ -23,6 +23,9 @@
 
 #include "verilated_timing.h"
 
+#include <algorithm>
+#include <numeric>
+
 #if VM_DPI
 //======================================================================
 // Aborted calls must resume their blocked imports before their workers can be released.
@@ -265,20 +268,42 @@ void VlTriggerScheduler::dump(const char* eventDescription) const {
 //======================================================================
 // VlDynamicTriggerScheduler:: Methods
 
+thread_local uint64_t VlDynamicTriggerScheduler::t_writes = 0;
+thread_local uint64_t VlDynamicTriggerScheduler::t_writtenBits = 0;
+thread_local uint64_t VlDynamicTriggerScheduler::t_firstWrites[64];
+
+uint64_t VlDynamicTriggerScheduler::firstWrite(uint64_t reads) {
+    reads &= t_writtenBits;
+    uint64_t first = 0;
+    for (int i = 0; reads; ++i, reads >>= 1) {
+        if ((reads & 1) && (!first || t_firstWrites[i] < first)) first = t_firstWrites[i];
+    }
+    return first;
+}
+
 bool VlDynamicTriggerScheduler::evaluate() {
     if (VL_UNLIKELY(Verilated::threadContextp()->gotFinish())) {
         m_anyTriggered = false;
         m_suspended.clear();
+        m_suspendedReads.clear();
         m_evaluated.clear();
         m_triggered.clear();
+        m_triggeredWrites.clear();
         m_post.clear();
         return false;
     }
     m_anyTriggered = false;
     VL_DEBUG_IF(dump(););
     std::swap(m_suspended, m_evaluated);
-    for (auto& coro : m_evaluated) coro.resume();
+    std::swap(m_suspendedReads, m_evaluatedReads);
+    for (size_t i = 0; i < m_evaluated.size(); ++i) {
+        m_evaluatedWrite = firstWrite(m_evaluatedReads[i]);
+        m_evaluated[i].resume();
+    }
+    m_evaluatedWrite = 0;
     m_evaluated.clear();
+    m_evaluatedReads.clear();
+    t_writtenBits = 0;  // Later writes may set triggers in the next evaluation
     return m_anyTriggered;
 }
 
@@ -305,10 +330,21 @@ void VlDynamicTriggerScheduler::resume() {
                 });
     if (VL_UNLIKELY(Verilated::threadContextp()->gotFinish())) {
         m_triggered.clear();
+        m_triggeredWrites.clear();
         return;
     }
-    for (auto& coro : m_triggered) coro.resume();
+    if (std::is_sorted(m_triggeredWrites.begin(), m_triggeredWrites.end())) {
+        for (auto& coro : m_triggered) coro.resume();
+    } else {
+        std::vector<size_t> order(m_triggered.size());
+        std::iota(order.begin(), order.end(), 0);
+        std::stable_sort(order.begin(), order.end(), [this](size_t a, size_t b) {
+            return m_triggeredWrites[a] < m_triggeredWrites[b];
+        });
+        for (const size_t i : order) m_triggered[i].resume();
+    }
     m_triggered.clear();
+    m_triggeredWrites.clear();
 }
 
 #ifdef VL_DEBUG
