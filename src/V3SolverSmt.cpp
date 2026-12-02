@@ -614,10 +614,27 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
         return exprp;
     }
+    // Append an operand, as '%s' and argument, or if it is a format made here, as its text and
+    // arguments: so a constraint is made as one format, not as a tree of them for V3Const to fold.
+    // An array select keeps its operands' formats, which select chains are rewritten from.
+    static void spliceOperand(std::string& fmt, AstNodeExpr*& argsp, AstNodeExpr* exprp,
+                              bool splice) {
+        AstSFormatF* const fmtp = splice ? VN_CAST(exprp, SFormatF) : nullptr;
+        if (!fmtp) {
+            fmt += "%s";
+            argsp = AstNode::addNext(argsp, exprp);
+            return;
+        }
+        fmt += fmtp->text();
+        if (fmtp->exprsp()) {
+            argsp = AstNode::addNext(argsp, fmtp->exprsp()->unlinkFrBackWithNext());
+        }
+        VL_DO_DANGLING(fmtp->deleteTree(), fmtp);
+    }
     AstSFormatF* editSMT(AstNodeExpr* nodep, AstNodeExpr* lhsp = nullptr,
                          AstNodeExpr* rhsp = nullptr, AstNodeExpr* thsp = nullptr) {
         // Replace incomputable (result-dependent) expression with SMT expression
-        std::string smtExpr = nodep->emitSMT();  // Might need child width (AstExtend)
+        const std::string smtExpr = nodep->emitSMT();  // Might need child width (AstExtend)
         if (smtExpr == "") {
             nodep->v3warn(E_UNSUPPORTED, "Unsupported expression inside constraint");
             return nullptr;
@@ -652,38 +669,39 @@ class ConstraintExprVisitor final : public VNVisitor {
             thsCondp = m_conditionp;
         }
 
+        const bool splice = !VN_IS(nodep, NodeSel);
+        std::string fmt;
         AstNodeExpr* argsp = nullptr;
-        for (string::iterator pos = smtExpr.begin(); pos != smtExpr.end(); ++pos) {
-            if (pos[0] == '%') {
-                ++pos;
-                switch (pos[0]) {
-                case '%': break;
-                case 'l':
-                    pos[0] = 's';
-                    UASSERT_OBJ(lhsp, nodep, "emitSMT() references undef node");
-                    argsp = AstNode::addNext(argsp, wrapWithCond(lhsp, lhsCondp, lhsWidth));
-                    lhsp = nullptr;
-                    break;
-                case 'r':
-                    pos[0] = 's';
-                    UASSERT_OBJ(rhsp, nodep, "emitSMT() references undef node");
-                    argsp = AstNode::addNext(argsp, wrapWithCond(rhsp, rhsCondp, rhsWidth));
-                    rhsp = nullptr;
-                    break;
-                case 't':
-                    pos[0] = 's';
-                    UASSERT_OBJ(thsp, nodep, "emitSMT() references undef node");
-                    argsp = AstNode::addNext(argsp, wrapWithCond(thsp, thsCondp, thsWidth));
-                    thsp = nullptr;
-                    break;
-                default: nodep->v3fatalSrc("Unknown emitSMT format code: %" << pos[0]); break;
-                }
+        for (string::const_iterator pos = smtExpr.begin(); pos != smtExpr.end(); ++pos) {
+            if (pos[0] != '%') {
+                fmt += pos[0];
+                continue;
+            }
+            ++pos;
+            switch (pos[0]) {
+            case '%': fmt += "%%"; break;
+            case 'l':
+                UASSERT_OBJ(lhsp, nodep, "emitSMT() references undef node");
+                spliceOperand(fmt, argsp, wrapWithCond(lhsp, lhsCondp, lhsWidth), splice);
+                lhsp = nullptr;
+                break;
+            case 'r':
+                UASSERT_OBJ(rhsp, nodep, "emitSMT() references undef node");
+                spliceOperand(fmt, argsp, wrapWithCond(rhsp, rhsCondp, rhsWidth), splice);
+                rhsp = nullptr;
+                break;
+            case 't':
+                UASSERT_OBJ(thsp, nodep, "emitSMT() references undef node");
+                spliceOperand(fmt, argsp, wrapWithCond(thsp, thsCondp, thsWidth), splice);
+                thsp = nullptr;
+                break;
+            default: nodep->v3fatalSrc("Unknown emitSMT format code: %" << pos[0]); break;
             }
         }
         UASSERT_OBJ(!lhsp, nodep, "Missing emitSMT %l for " << lhsp);
         UASSERT_OBJ(!rhsp, nodep, "Missing emitSMT %r for " << rhsp);
         UASSERT_OBJ(!thsp, nodep, "Missing emitSMT %t for " << thsp);
-        AstSFormatF* const newp = new AstSFormatF{nodep->fileline(), smtExpr, false, argsp};
+        AstSFormatF* const newp = new AstSFormatF{nodep->fileline(), fmt, false, argsp};
 
         nodep->replaceWith(newp);
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
@@ -1221,7 +1239,11 @@ class ConstraintExprVisitor final : public VNVisitor {
         // from reformatting the SMT variable name into a hex literal
         AstNodeExpr* exprp = new AstSFormatF{
             nodep->fileline(), m_nestedAccessp ? nodep->name() : smtName, false, nullptr};
-        if (!randMode.usesMode) {
+        // The randomizer keeps a variable registered with its rand_mode off at its value. Only
+        // a sub-object member, or an array, whose elements need not exist (as a missing key
+        // reads as the default), has its value put in the text.
+        const bool arrayVar = varp->dtypep()->skipRefp()->isNonPackedArray();
+        if (!randMode.usesMode || (!memberRefp && !arrayVar)) {
             // Global constraints keep nodep alive for write_var processing
             if (!isGlobalConstrained) VL_DO_DANGLING(pushDeletep(nodep), nodep);
             return exprp;

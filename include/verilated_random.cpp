@@ -2860,9 +2860,8 @@ void VlRandomVar::emitElement(std::ostream& s, int /*j*/) const { s << ' ' << m_
 // Serialize the current runtime value as an SMT-LIB binary literal. Used by
 // randomize(null) to pin a var via `(assert (= var #b...))`. Binary (#b)
 // rather than hex (#x) sidesteps SMT-LIB's hex-width-multiple-of-4 rule.
-void VlRandomVar::emitConcreteValue(std::ostream& s) const {
+void VlRandomVar::emitConcreteValue(std::ostream& s, const void* dp) const {
     const int w = width();
-    const void* const dp = datap(0);
     s << "#b";
     for (int i = w - 1; i >= 0; --i) {
         int bit = 0;
@@ -3029,6 +3028,7 @@ size_t VlRandomizer::hashConstraints(const std::vector<std::string>& extras) con
 
 void VlRandomizer::emitRandcExclusions(std::ostream& os) const {
     for (const auto& name : m_randcVarNames) {
+        if (isFrozenVar(name, *m_vars.at(name))) continue;  // Kept at its value
         const auto usedIt = m_randcUsedValues.find(name);
         if (usedIt != m_randcUsedValues.end()) {
             const int w = m_vars.at(name)->width();
@@ -3182,13 +3182,35 @@ void VlRandomizer::emitDeclares(std::ostream& os, bool pinCurrent) const {
         os << "(declare-fun " << var.first << " () ";
         var.second->emitType(os);
         os << ")\n";
-        // Pin each var to its current value
-        if (pinCurrent) {
-            assert(var.second->dimension() == 0);
-            os << "(assert (= " << var.first << ' ';
-            var.second->emitConcreteValue(os);
-            os << "))\n";
-        }
+        // Pin each var to its current value, as one with rand_mode off keeps it
+        if (pinCurrent || isFrozenVar(var.first, *var.second)) emitPin(os, var.first, *var.second);
+    }
+}
+
+// Assert that a variable, or each element of an array, keeps its current value
+void VlRandomizer::emitPin(std::ostream& os, const std::string& name,
+                           const VlRandomVar& var) const {
+    if (var.dimension() == 0) {
+        os << "(assert (= " << name << ' ';
+        var.emitConcreteValue(os, var.datap(0));
+        os << "))\n";
+        return;
+    }
+    // Each element's select, as the array emits them, in element order
+    std::ostringstream selects;
+    var.emitGetValue(selects);
+    const std::string text = selects.str();
+    int depth = 0;
+    size_t start = 0;
+    int element = 0;
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '(' && depth++ == 0) start = i;
+        if (text[i] != ')' || --depth != 0) continue;
+        const auto it = m_arr_vars.find(generateKey(name, element++));
+        if (it == m_arr_vars.end()) break;
+        os << "(assert (= " << text.substr(start, i + 1 - start) << ' ';
+        var.emitConcreteValue(os, it->second->m_datap);
+        os << "))\n";
     }
 }
 
@@ -3218,34 +3240,8 @@ bool VlRandomizer::checkNative(VlSolverSession& sess) VL_REQUIRES(sess.m_mutex) 
     std::iostream& os = sess.os();
     os << "(set-logic QF_ABV)\n";
     emitDefines(os);
-    emitDeclares(os, false);
+    emitDeclares(os, true);
     emitAsserts(os, buildUniqueExprs(), false);
-    const auto arrVarsp = std::make_shared<const ArrayInfoMap>(m_arr_vars);
-    for (const auto& var : m_vars) {
-        const int width = var.second->width();
-        if (var.second->dimension() == 0) {
-            os << "(assert (= " << var.first << ' ';
-            var.second->emitConcreteValue(os);
-            os << "))\n";
-            continue;
-        }
-        // Each element's select, as the array emits them, in element order
-        var.second->setArrayInfo(arrVarsp);
-        std::ostringstream selects;
-        var.second->emitGetValue(selects);
-        const std::string text = selects.str();
-        int depth = 0;
-        size_t start = 0;
-        int element = 0;
-        for (size_t i = 0; i < text.size(); ++i) {
-            if (text[i] == '(' && depth++ == 0) start = i;
-            if (text[i] != ')' || --depth != 0) continue;
-            const auto it = m_arr_vars.find(generateKey(var.first, element++));
-            if (it == m_arr_vars.end()) break;
-            os << "(assert (= " << text.substr(start, i + 1 - start) << " (_ bv"
-               << readVarValueU64(it->second->m_datap, width) << ' ' << width << ")))\n";
-        }
-    }
     os << "(check-sat)\n";
     return sess.readStatus() == VlSolverStatus::SAT;
 }

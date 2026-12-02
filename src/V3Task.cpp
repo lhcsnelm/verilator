@@ -2085,6 +2085,10 @@ class TaskVisitor final : public VNVisitor {
     }
     // If taskp is a getter, return the reference to the member variable it returns
     static AstVarRef* getterVarRefp(AstNodeFTask* taskp) {
+        if (!taskp->isFunction() || !taskp->classMethod() || taskp->isVirtual()
+            || taskp->taskPublic()) {
+            return nullptr;
+        }
         // Only the return variable is declared, so no arguments or locals
         const AstVar* const fvarp = taskp->fvarp();
         if (taskp->declsp() != fvarp || fvarp->nextp()) return nullptr;
@@ -2111,12 +2115,7 @@ class TaskVisitor final : public VNVisitor {
         if (!v3Global.opt.fInlineGetters() || m_inSensesp) return false;
         // Calls as statements keep the existing path, which handles the ignored return value
         if (VN_IS(nodep->backp(), StmtExpr)) return false;
-        AstNodeFTask* const taskp = nodep->taskp();
-        if (!taskp->isFunction() || !taskp->classMethod() || taskp->isVirtual()
-            || taskp->taskPublic()) {
-            return false;
-        }
-        AstVarRef* const readp = getterVarRefp(taskp);
+        AstVarRef* const readp = getterVarRefp(nodep->taskp());
         if (!readp) return false;
         AstNodeExpr* newp;
         AstMethodCall* const mcallp = VN_CAST(nodep, MethodCall);
@@ -2286,8 +2285,22 @@ class TaskVisitor final : public VNVisitor {
             if (noInline || needsNonInlineCFunc || nodep->dpiImport() || nodep->dpiExport()
                 || nodep->taskPublic()) {
                 // Clone it first, because we may have later FTaskRef's that still need
-                // the original version.
+                // the original version. Unless they inline it, or replace a call of a getter,
+                // they need only its declarations, so its statements move to the clone; but the
+                // clone of a recursive function has its calls relinked to it.
+                AstNodeStmt* const stmtsp
+                    = noInline && !nodep->recursive() && !getterVarRefp(nodep) && nodep->stmtsp()
+                          ? nodep->stmtsp()->unlinkFrBackWithNext()
+                          : nullptr;
                 AstNodeFTask* const clonedFuncp = nodep->cloneTree(false);
+                if (stmtsp) {
+                    stmtsp->foreachAndNext([](AstNodeVarRef* refp) {
+                        if (AstNode* const varp = refp->varp()->clonep()) {
+                            refp->varp(VN_AS(varp, Var));
+                        }
+                    });
+                    clonedFuncp->addStmtsp(stmtsp);
+                }
                 if (nodep->isConstructor()) m_statep->remapFuncClassp(nodep, clonedFuncp);
                 const bool makeNonInlineFunc = noInline || needsNonInlineCFunc;
                 if (AstCFunc* const cfuncp = makeUserFunc(clonedFuncp, makeNonInlineFunc)) {

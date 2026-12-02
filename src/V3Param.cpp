@@ -2291,9 +2291,12 @@ class ParamProcessor final {
             UINFO(9, "nodeDeparamCommon: no overrides, reusing " << srcModp);
             UINFO(8, "Cell parameters all match original values, skipping expansion.");
             // If it's the first use of the default instance, create a copy and store it in user3p.
-            // user3p will also be used to check if the default instance is used.
+            // user3p will also be used to check if the default instance is used. A class without
+            // parameters has no other instances, so needs no copy.
+            const AstClass* const srcClassp = VN_CAST(srcModp, Class);
             if (!srcModp->user3p()
-                && (VN_IS(srcModp, Class) || VN_IS(srcModp, Iface) || !hasIfacePort(srcModp))) {
+                && (srcClassp ? srcClassp->hasGParam()
+                              : VN_IS(srcModp, Iface) || !hasIfacePort(srcModp))) {
                 AstNodeModule* nodeCopyp = srcModp->cloneTree(false);
                 // It is a temporary copy of the original node, stored in order to create other
                 // instances, as the original is widthed as the default instance.
