@@ -26,7 +26,7 @@ header_bytes = sum(os.path.getsize(f) for f in test.glob_some(test.obj_dir + "/*
 if header_bytes <= MAX_SIZE_BYTES:
     test.error("Headers are only " + str(header_bytes) + " bytes")
 
-# So no files are concatenated
-test.file_grep_not(test.obj_dir + "/" + test.vm_prefix + "_classes.mk", r'vm_classes_')
+# But they are not counted, so files are still concatenated
+test.file_grep(test.obj_dir + "/" + test.vm_prefix + "_classes.mk", r'vm_classes_')
 
 test.passes()

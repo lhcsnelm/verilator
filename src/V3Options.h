@@ -386,7 +386,7 @@ private:
     int         m_funcRecursion = 1000;  // main switch: --func-recursion-depth
     int         m_moduleRecursion = 100;  // main switch: --module-recursion-depth
     int         m_outputGroups = -1;  // main switch: --output-groups
-    int64_t     m_outputGroupsSize = 512 * 1024 * 1024;  // main switch: --output-groups-size
+    int64_t     m_outputGroupsSize = 8 * 1024 * 1024;  // main switch: --output-groups-size
     int         m_outputSplit = 20000;  // main switch: --output-split
     int         m_outputSplitCFuncs = -1;  // main switch: --output-split-cfuncs
     int         m_outputSplitRtmdLog2 = 14;  // main switch: --output-split-rtmd, log2 of it
