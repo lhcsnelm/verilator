@@ -58,7 +58,6 @@ test.execute()
 # Buckets would exceed the size limit, so more groups than buckets are created
 test.file_grep(classes_mk, r'vm_classes_3')
 
-header_bytes = sum(os.path.getsize(f) for f in test.glob_some(test.obj_dir + "/*.h"))
 for var in VARS:
     entries = class_entries(var)
     for i, files in enumerate(entries):
@@ -67,8 +66,8 @@ for var in VARS:
             test.error(var + " group " + str(i) + " spans several buckets")
         if len(files) < 2:
             continue
-        group_bytes = header_bytes + sum(file_size(f) for f in files)
-        # Each group together with the generated headers fits in the limit
+        group_bytes = sum(file_size(f) for f in files)
+        # Each group fits in the limit
         if group_bytes > MAX_SIZE_BYTES:
             test.error(var + " group " + str(i) + " is " + str(group_bytes) + " bytes")
         # Each group is as large as possible, the next file of its bucket would not fit

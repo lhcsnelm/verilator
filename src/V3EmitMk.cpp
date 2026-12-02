@@ -537,14 +537,9 @@ public:
             std::vector<FilenameWithScore> fastFiles;
             uint64_t slowTotalScore = 0;
             uint64_t fastTotalScore = 0;
-            // Generated headers are part of every translation unit through the precompiled header
-            uint64_t headerBytes = 0;
 
             for (AstNodeFile* const nodep : v3Global.rootp()->filespList()) {
                 const AstCFile* const cfilep = VN_CAST(nodep, CFile);
-                if (cfilep && VString::endsWith(cfilep->name(), ".h")) {
-                    headerBytes += fileSize(cfilep);
-                }
                 if (cfilep && cfilep->source() && cfilep->support() == false) {
                     std::vector<FilenameWithScore>& files = cfilep->slow() ? slowFiles : fastFiles;
                     uint64_t& totalScore = cfilep->slow() ? slowTotalScore : fastTotalScore;
@@ -554,12 +549,12 @@ public:
                                      cfilep->complexityScore(), fileSize(cfilep)});
                 }
             }
-            // Zero size limit means unlimited
-            uint64_t maxGroupBytes = std::numeric_limits<uint64_t>::max();
-            if (v3Global.opt.outputGroupsSize()) {
-                const uint64_t maxTuBytes = static_cast<uint64_t>(v3Global.opt.outputGroupsSize());
-                maxGroupBytes = maxTuBytes > headerBytes ? maxTuBytes - headerBytes : 0;
-            }
+            // Zero size limit means unlimited. The generated headers are not counted: each
+            // translation unit includes them whether grouped or not, so grouping adds only .cpp
+            const uint64_t maxGroupBytes
+                = v3Global.opt.outputGroupsSize()
+                      ? static_cast<uint64_t>(v3Global.opt.outputGroupsSize())
+                      : std::numeric_limits<uint64_t>::max();
 
             vmClassesSlowList = EmitGroup::singleConcatenatedFilesList(
                 std::move(slowFiles), slowTotalScore, "vm_classes_Slow_", maxGroupBytes);
