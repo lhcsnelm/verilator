@@ -1240,10 +1240,13 @@ class ConstraintExprVisitor final : public VNVisitor {
         AstNodeExpr* exprp = new AstSFormatF{
             nodep->fileline(), m_nestedAccessp ? nodep->name() : smtName, false, nullptr};
         // The randomizer keeps a variable registered with its rand_mode off at its value. Only
-        // a sub-object member, or an array, whose elements need not exist (as a missing key
+        // a sub-object member, or an array whose elements need not exist (as a missing key
         // reads as the default), has its value put in the text.
-        const bool arrayVar = varp->dtypep()->skipRefp()->isNonPackedArray();
-        if (!randMode.usesMode || (!memberRefp && !arrayVar)) {
+        const AstNodeDType* dtypep = varp->dtypep()->skipRefp();
+        while (const AstUnpackArrayDType* const arrayp = VN_CAST(dtypep, UnpackArrayDType)) {
+            dtypep = arrayp->subDTypep()->skipRefp();
+        }
+        if (!randMode.usesMode || (!memberRefp && !dtypep->isNonPackedArray())) {
             // Global constraints keep nodep alive for write_var processing
             if (!isGlobalConstrained) VL_DO_DANGLING(pushDeletep(nodep), nodep);
             return exprp;
