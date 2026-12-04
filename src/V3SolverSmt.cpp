@@ -273,8 +273,8 @@ class ConstraintExprVisitor final : public VNVisitor {
 
     // Emit enum range hard constraint for a single variable
     AstNodeExpr* createEnumConstraint(FileLine* const fl, const std::string& smtName,
-                                      AstEnumDType* const enumDtp, AstVar* const genVarp) {
-        AstNodeModule* const genModp = VN_AS(genVarp->user2p(), NodeModule);
+                                      AstEnumDType* const enumDtp) {
+        AstNodeModule* const genModp = VN_AS(m_genp->user2p(), NodeModule);
         const int width = enumDtp->width();
         std::string constraint = "(__Vbv (or";
         for (AstEnumItem* const itemp : enumDtp->originalOrThisDTypep()->itemspList()) {
@@ -284,7 +284,7 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
         constraint += "))";
         AstCMethodHard* const callp = new AstCMethodHard{
-            fl, new AstVarRef{fl, genModp, genVarp, VAccess::READWRITE}, VCMethod::RANDOMIZER_HARD,
+            fl, new AstVarRef{fl, genModp, m_genp, VAccess::READWRITE}, VCMethod::RANDOMIZER_HARD,
             new AstConst{fl, AstConst::String{}, constraint}};
         // hard() pin layout is asserted in EmitCFunc: the variable list is always pin 2
         callp->addPinsp(new AstCExpr{fl, AstCExpr::Pure{}, "{\"" + smtName + "\"}"});
@@ -1357,11 +1357,8 @@ class ConstraintExprVisitor final : public VNVisitor {
         if (enumDtp
             && (std::find(m_rangeConstrainedEnums.begin(), m_rangeConstrainedEnums.end(), varp)
                 == m_rangeConstrainedEnums.end())) {
-            AstVar* genVarp = m_genp;
-            if (m_classp && m_classp->user3p()) genVarp = VN_AS(m_classp->user3p(), Var);
-            UASSERT_OBJ(genVarp, nodep, "No 'randomize' variable in m_genp or m_classp");
             AstNodeExpr* enumRangeExprp
-                = createEnumConstraint(nodep->fileline(), varp->name(), enumDtp, genVarp);
+                = createEnumConstraint(nodep->fileline(), varp->name(), enumDtp);
             AstBegin* targetp = m_inlineInitBlockp;
             if (!targetp) {
                 targetp
