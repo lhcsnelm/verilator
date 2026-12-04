@@ -18,6 +18,12 @@ typedef enum bit [3:0] {
   FIVE
 } enum_t;
 
+typedef enum bit [3:0] {
+  A = 1,
+  B = 5,
+  C = 9
+} sparse_t;
+
 class withConstraint;
   rand enum_t e;
 
@@ -27,6 +33,18 @@ endclass
 class withoutConstraint;
   rand enum_t e;
   rand enum_t f;
+endclass
+
+class withOtherConstraint;
+  rand sparse_t e;
+  static rand sparse_t s;
+  rand bit [7:0] x;
+
+  constraint c {x > 3;}
+
+  function int randomizeStatic();
+    return randomize() with {s != A;};
+  endfunction
 endclass
 
 module t;
@@ -63,6 +81,25 @@ module t;
       `checkd(rand_result, 1);
       `checkinrange(int'(woc.e), int'(TWO), int'(FIVE));
       `checkinrange(int'(woc.f), int'(TWO), int'(FIVE));
+    end
+
+    // Test: Enums constrained only by the with clause, in a class with other constraints
+    begin
+      automatic withOtherConstraint oc = new;
+      sparse_t v;
+      repeat (20) begin
+        rand_result = (oc.randomize() with {e != A;});
+        `checkd(rand_result, 1);
+        `checkd(oc.e inside {B, C}, 1);
+
+        rand_result = oc.randomizeStatic();
+        `checkd(rand_result, 1);
+        `checkd(oc.s inside {B, C}, 1);
+
+        rand_result = std::randomize(v) with {v != A;};
+        `checkd(rand_result, 1);
+        `checkd(v inside {B, C}, 1);
+      end
     end
 
     $write("*-* all finished *-*\n");
