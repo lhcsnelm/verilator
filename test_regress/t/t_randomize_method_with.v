@@ -125,6 +125,30 @@ class StaticCaller extends StaticQueueOwner;
   endfunction
 endclass
 
+class StaticBase;
+  static rand bit [3:0] base_s;
+endclass
+
+class StaticSub;
+  static rand bit [3:0] sub_s;
+endclass
+
+class StaticTarget extends StaticBase;
+  static rand bit [3:0] own_s;
+  rand bit [3:0] x;
+  rand StaticSub sub = new;
+  constraint c {x > 3;}
+endclass
+
+class StaticOther;
+  static rand bit [3:0] limit = 13;  // Not part of StaticTarget, so constraints only read it
+
+  function void check(StaticTarget target);
+    `check_rand(target, target.own_s, own_s > 11 && x == limit,
+                target.own_s > 11 && target.x == 13 && limit == 13);
+  endfunction
+endclass
+
 class NoParen;
   int a = 4;  // Not rand, so constraints only read it
   rand int b;
@@ -225,6 +249,27 @@ module mwith ();
       automatic Cls target = new;
       caller.check(target, 43, 7);
       caller.check(target, -17, 3);
+    end
+
+    // Check constraints on static rand members
+    begin
+      automatic StaticTarget target = new;
+      automatic StaticOther other = new;
+      int randomize_result;
+      `check_rand(target, target.own_s, own_s > 11, target.own_s > 11);
+      `check_rand(target, target.base_s, base_s > 11, target.base_s > 11);
+      `check_rand(target, target.sub.sub_s, sub.sub_s > 11, target.sub.sub_s > 11);
+      `check_rand(target, target.own_s, x == StaticOther::limit,
+                  target.x == 13 && StaticOther::limit == 13);
+      other.check(target);
+      target.own_s = 5;
+      target.own_s.rand_mode(0);
+      randomize_result = target.randomize() with {own_s == 6;};
+      `checkd(randomize_result, 0);
+      randomize_result = target.randomize() with {x == own_s;};
+      `checkd(randomize_result, 1);
+      `checkd(target.x, 5);
+      `checkd(target.own_s, 5);
     end
 
     $write("*-* All Finished *-*\n");
