@@ -103,8 +103,8 @@ public:
 
     // Look through unpacked array dimensions to the element type
     static AstNodeDType* arrayElementDTypep(AstNodeDType* dtypep) {
-        dtypep = dtypep->skipRefp();
-        while (dtypep->isNonPackedArray()) dtypep = dtypep->subDTypep()->skipRefp();
+        dtypep = dtypep->skipRefToEnump();
+        while (dtypep->isNonPackedArray()) dtypep = dtypep->subDTypep()->skipRefToEnump();
         return dtypep;
     }
 
@@ -189,7 +189,6 @@ class ConstraintExprVisitor final : public VNVisitor {
     AstNodeFTask* m_prepareConstrainedArraysp = nullptr;  // Grow arrays for indexed struct access
     uint32_t* m_uniqueConstraintIdp = nullptr;  // Current ID of unique call
     V3UniqueNames& m_uniqueNames;  // Unique names of temporaries, and of blocks holding them
-    std::vector<AstVar*> m_rangeConstrainedEnums;  // Enums that are already range-constrained
     // First expression found under an inside index
     AstNode* m_firstExpressionInsideIndexp = nullptr;
     AstBegin* m_foreachBodyp = nullptr;  // Holder of the body of the innermost constraint-foreach
@@ -203,6 +202,31 @@ class ConstraintExprVisitor final : public VNVisitor {
     // visit(AstConstraintExpr*), the only visit reaching a variable reference: the other
     // constraint items either move their expressions into one or never iterate them.
     std::set<std::string>* m_constraintVarsp = nullptr;
+
+    // Register a variable with the solver by the given write_var() call. The solver limits an
+    // enum, or each element of an array of them, to the enum's names.
+    static AstNodeStmt* makeRegistrationStmts(AstCMethodHard* writeVarp) {
+        AstNodeStmt* const stmtsp = writeVarp->makeStmt();
+        AstNodeExpr* const varExprp = writeVarp->pinsp();
+        const AstEnumDType* const enumDtp
+            = VN_CAST(SmtUtil::arrayElementDTypep(varExprp->dtypep()), EnumDType);
+        if (!enumDtp) return stmtsp;
+        FileLine* const fl = writeVarp->fileline();
+        std::string range = "(or";
+        for (const AstEnumItem* const itemp : enumDtp->originalOrThisDTypep()->itemspList()) {
+            range += " (= __Ve (_ bv" + VN_AS(itemp->valuep(), Const)->num().toDecimalU() + " "
+                     + cvtToStr(enumDtp->width()) + "))";
+        }
+        range += ")";
+        AstNodeExpr* const namep = VN_AS(varExprp->nextp()->nextp(), NodeExpr);
+        AstCMethodHard* const markp
+            = new AstCMethodHard{fl, writeVarp->fromp()->cloneTree(false),
+                                 VCMethod::RANDOMIZER_MARK_ENUM, namep->cloneTree(false)};
+        markp->addPinsp(new AstConst{fl, AstConst::String{}, range});
+        markp->dtypeSetVoid();
+        stmtsp->addNext(markp->makeStmt());
+        return stmtsp;
+    }
 
     class NestedAccessPath final {
         AstMemberRef* m_topNestedArrayMemberRefp
@@ -246,7 +270,7 @@ class ConstraintExprVisitor final : public VNVisitor {
         AstMemberRef* accessTree() { return m_topNestedArrayMemberRefp; }
         const std::string& smtName() { return m_smtName; }
 
-        AstStmtExpr* makeWriteVarStmt(AstVar* varp, AstVar* genp) {
+        AstNodeStmt* makeWriteVarStmt(AstVar* varp, AstVar* genp) {
             AstCMethodHard* const methodp = new AstCMethodHard{
                 varp->fileline(),
                 new AstVarRef{varp->fileline(), VN_AS(genp->user2p(), NodeModule), genp,
@@ -267,7 +291,7 @@ class ConstraintExprVisitor final : public VNVisitor {
                 new AstConst{dtypep->fileline(), AstConst::Unsized64{}, 0});  // Dimension
 
             m_topNestedArrayMemberRefp = nullptr;
-            return methodp->makeStmt();
+            return makeRegistrationStmts(methodp);
         }
 
         AstNodeExpr* cloneName() { return m_nestedNameFormatTopp->cloneTree(false); }
@@ -288,29 +312,6 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
     };
     NestedAccessPath* m_nestedAccessp = nullptr;  // Indicates state of nested access
-
-    // Emit enum range hard constraint for a single variable
-    AstNodeExpr* createEnumConstraint(FileLine* const fl, const std::string& smtName,
-                                      AstEnumDType* const enumDtp) {
-        AstNodeModule* const genModp = VN_AS(m_genp->user2p(), NodeModule);
-        const int width = enumDtp->width();
-        std::string constraint = "(__Vbv (or";
-        for (AstEnumItem* const itemp : enumDtp->originalOrThisDTypep()->itemspList()) {
-            const V3Number& num = VN_AS(itemp->valuep(), Const)->num();
-            std::string bits;  // As a literal of any width
-            bits.reserve(width);
-            for (int bit = width - 1; bit >= 0; --bit) bits += num.bitIs1(bit) ? '1' : '0';
-            constraint += " (= " + smtName + " #b" + bits + ")";
-        }
-        constraint += "))";
-        AstCMethodHard* const callp = new AstCMethodHard{
-            fl, new AstVarRef{fl, genModp, m_genp, VAccess::READWRITE}, VCMethod::RANDOMIZER_HARD,
-            new AstConst{fl, AstConst::String{}, constraint}};
-        // hard() pin layout is asserted in EmitCFunc: the variable list is always pin 2
-        callp->addPinsp(new AstCExpr{fl, AstCExpr::Pure{}, "{\"" + smtName + "\"}"});
-        callp->dtypeSetVoid();
-        return callp;
-    };
 
     // Routes nested sub-objects with static rand vars when the outer class has none.
     AstVar* findStaticRandModeVarMember(AstClass* classp) const {
@@ -1064,7 +1065,7 @@ class ConstraintExprVisitor final : public VNVisitor {
                     new AstSFormatF{fl, smtName + "." + idxFmt + "." + memberVarp->name(), false,
                                     new AstVarRef{fl, iterVarp, VAccess::READ}});
                 writeVarp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, 0ULL});
-                ifNonNullp->addThensp(writeVarp->makeStmt());
+                ifNonNullp->addThensp(makeRegistrationStmts(writeVarp));
             }
         }
     }
@@ -1211,7 +1212,7 @@ class ConstraintExprVisitor final : public VNVisitor {
         // A foreignMode variable with rand_mode is always registered (keeps it in the
         // solver for constraint evaluation), with its disabled state toggled so the
         // solver skips write-back when rand_mode is off.
-        initp->addStmtsp(methodp->makeStmt());
+        initp->addStmtsp(makeRegistrationStmts(methodp));
         if (varp->lifetime().isStatic() && randMode.usesMode) {
             AstCMethodHard* const markp = new AstCMethodHard{
                 varp->fileline(),
@@ -1461,22 +1462,6 @@ class ConstraintExprVisitor final : public VNVisitor {
         // even when its rand_mode is used
         if ((!randMode.usesMode || foreignStatic) && editFormat(nodep)) return;
 
-        AstEnumDType* enumDtp = VN_CAST(nodep->dtypep()->skipRefToEnump(), EnumDType);
-        if (enumDtp
-            && (std::find(m_rangeConstrainedEnums.begin(), m_rangeConstrainedEnums.end(), varp)
-                == m_rangeConstrainedEnums.end())) {
-            AstNodeExpr* enumRangeExprp
-                = createEnumConstraint(nodep->fileline(), varp->name(), enumDtp);
-            AstBegin* targetp = m_inlineInitBlockp;
-            if (!targetp) {
-                targetp = newInitBlockp(m_constraintTaskp ? m_constraintTaskp
-                                                          : SmtUtil::getCreateConstraintSetupFunc(
-                                                                m_classp, m_memberMap));
-            }
-            targetp->addStmtsp(enumRangeExprp->makeStmt());
-            m_rangeConstrainedEnums.push_back(varp);
-        }
-
         VNRelinker relinker;
         nodep->unlinkFrBack(&relinker);
         AstNodeExpr* const exprp
@@ -1525,7 +1510,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             AstBegin* const initp
                 = getInitp(varp, memberRefp || structSelOrCMeth || foreignStatic, classp);
             if (m_nestedAccessp) {
-                AstStmtExpr* const writeVarStmtp = m_nestedAccessp->makeWriteVarStmt(varp, m_genp);
+                AstNodeStmt* const writeVarStmtp = m_nestedAccessp->makeWriteVarStmt(varp, m_genp);
                 addRegistrationStmt(writeVarStmtp, initp);
                 if (isGlobalConstrained && memberRefp && randMode.usesMode) {
                     setRandMode(varp, memberRefp, smtName, randMode, initp);
@@ -2586,7 +2571,7 @@ class ConstraintExprVisitor final : public VNVisitor {
                             new AstConst{fl, AstConst::Unsized64{}, randMode.index});
                     }
                     writeVarCallp->dtypeSetVoid();
-                    initp->addStmtsp(new AstStmtExpr{fl, writeVarCallp});
+                    initp->addStmtsp(makeRegistrationStmts(writeVarCallp));
                 }
 
                 // A solver-sized container is resized between solve passes; joining the
@@ -2984,7 +2969,7 @@ class ConstraintExprVisitor final : public VNVisitor {
                     UASSERT_OBJ(taskp, arrModulep, "No new() in class");
                     initp = newInitBlockp(taskp);
                 }
-                initp->addStmtsp(writeVarCallp->makeStmt());
+                initp->addStmtsp(makeRegistrationStmts(writeVarCallp));
 
                 // Create solver constraints
                 AstSFormatF* const idxFormatp = new AstSFormatF{

@@ -2001,6 +2001,18 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
     // Elements to be distinct, as named by unique constraints
     const std::vector<std::string> uniqueExprs = buildUniqueExprs();
     constraints.insert(constraints.end(), uniqueExprs.begin(), uniqueExprs.end());
+    // Each enum variable, or element of an array of them, to one of the enum's names
+    for (size_t v = 0; v < vars.size() && !m_enumRanges.empty(); ++v) {
+        const auto rangeIt = m_enumRanges.find(bases[v]);
+        if (rangeIt == m_enumRanges.end()) continue;
+        std::string range = rangeIt->second;
+        const std::string& name = vars[v].first;
+        for (size_t pos = 0; (pos = range.find("__Ve", pos)) != std::string::npos;
+             pos += name.size()) {
+            range.replace(pos, 4, name);
+        }
+        constraints.push_back(std::move(range));
+    }
     const size_t nhard = constraints.size();
     constraints.insert(constraints.end(), m_softConstraints.begin(), m_softConstraints.end());
     size_t key = std::hash<size_t>{}(nhard);
@@ -3166,7 +3178,7 @@ static void emitSolverSeed(std::ostream& os, VlRNG& rngr) {
     os << "(set-option :random-seed " << (VL_RANDOM_RNG_I(rngr) & 0x7fffffffU) << ")\n";
 }
 
-// The runtime's own symbols (these, the __Va<N> and __Vd<N> literals and the __Vcons<N>
+// The runtime's own symbols (these, __Ve, the __Va<N> and __Vd<N> literals and the __Vcons<N>
 // labels) use the __V prefix Verilator reserves, so no random variable shares them
 void VlRandomizer::emitDefines(std::ostream& os) const {
     os << "(define-fun __Vbv ((b Bool)) (_ BitVec 1) (ite b #b1 #b0))\n";
@@ -3182,6 +3194,15 @@ void VlRandomizer::emitDeclares(std::ostream& os, bool pinCurrent) const {
         os << "(declare-fun " << var.first << " () ";
         var.second->emitType(os);
         os << ")\n";
+        const auto rangeIt = m_enumRanges.find(var.first);
+        if (rangeIt != m_enumRanges.end()) {
+            const int elements = var.second->totalWidth() / var.second->width();
+            for (int i = 0; i < elements; ++i) {
+                os << "(assert (let ((__Ve";
+                var.second->emitElement(os, i);
+                os << ")) " << rangeIt->second << "))\n";
+            }
+        }
         // Pin each var to its current value, as one with rand_mode off keeps it
         if (pinCurrent || isFrozenVar(var.first, *var.second)) emitPin(os, var.first, *var.second);
     }
@@ -4023,9 +4044,14 @@ void VlRandomizer::forget_vars(const std::string& prefix) {
 void VlRandomizer::clearAll() {
     clearConstraints();
     m_vars.clear();
+    m_enumRanges.clear();
     m_randcVarNames.clear();
     m_randcUsedValues.clear();
     m_randcConstraintHash = 0;
+}
+
+void VlRandomizer::markEnum(const std::string& name, const std::string& range) {
+    m_enumRanges[name] = range;
 }
 
 void VlRandomizer::markRandc(const std::string& name) { m_randcVarNames.insert(name); }
