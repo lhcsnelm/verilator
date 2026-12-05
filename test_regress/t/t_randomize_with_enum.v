@@ -180,6 +180,23 @@ module t;
       end
     end
 
+    // Test: Arrays of enums whose elements are constrained only by the array size
+    begin
+      sparse_t sd[];
+      sparse_t sq[$];
+      repeat (20) begin
+        rand_result = std::randomize(sd, sq) with {
+          sd.size() == 3;
+          sq.size() == 2;
+        };
+        `checkd(rand_result, 1);
+        `checkd(sd.size(), 3);
+        `checkd(sq.size(), 2);
+        foreach (sd[i]) `checkd(sd[i] inside {A, B, C}, 1);
+        foreach (sq[i]) `checkd(sq[i] inside {A, B, C}, 1);
+      end
+    end
+
     $write("*-* all finished *-*\n");
     $finish;
   end

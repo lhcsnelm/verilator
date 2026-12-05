@@ -108,6 +108,31 @@ public:
         return dtypep;
     }
 
+    // Register a variable with the solver by the given write_var() call. The solver limits an
+    // enum, or each element of an array of them, to the enum's names.
+    static AstNodeStmt* makeRegistrationStmts(AstCMethodHard* writeVarp) {
+        AstNodeStmt* const stmtsp = writeVarp->makeStmt();
+        AstNodeExpr* const varExprp = writeVarp->pinsp();
+        const AstEnumDType* const enumDtp
+            = VN_CAST(arrayElementDTypep(varExprp->dtypep()), EnumDType);
+        if (!enumDtp) return stmtsp;
+        FileLine* const fl = writeVarp->fileline();
+        std::string range = "(or";
+        for (const AstEnumItem* const itemp : enumDtp->originalOrThisDTypep()->itemspList()) {
+            range += " (= __Ve (_ bv" + VN_AS(itemp->valuep(), Const)->num().toDecimalU() + " "
+                     + cvtToStr(enumDtp->width()) + "))";
+        }
+        range += ")";
+        AstNodeExpr* const namep = VN_AS(varExprp->nextp()->nextp(), NodeExpr);
+        AstCMethodHard* const markp
+            = new AstCMethodHard{fl, writeVarp->fromp()->cloneTree(false),
+                                 VCMethod::RANDOMIZER_MARK_ENUM, namep->cloneTree(false)};
+        markp->addPinsp(new AstConst{fl, AstConst::String{}, range});
+        markp->dtypeSetVoid();
+        stmtsp->addNext(markp->makeStmt());
+        return stmtsp;
+    }
+
     // Whether dtypep is, or contains anywhere through unpacked array/struct
     // nesting, a real value. A packed struct can't hold one (IEEE disallows
     // real as a packed-struct member), so it's never worth descending into.
@@ -203,31 +228,6 @@ class ConstraintExprVisitor final : public VNVisitor {
     // constraint items either move their expressions into one or never iterate them.
     std::set<std::string>* m_constraintVarsp = nullptr;
 
-    // Register a variable with the solver by the given write_var() call. The solver limits an
-    // enum, or each element of an array of them, to the enum's names.
-    static AstNodeStmt* makeRegistrationStmts(AstCMethodHard* writeVarp) {
-        AstNodeStmt* const stmtsp = writeVarp->makeStmt();
-        AstNodeExpr* const varExprp = writeVarp->pinsp();
-        const AstEnumDType* const enumDtp
-            = VN_CAST(SmtUtil::arrayElementDTypep(varExprp->dtypep()), EnumDType);
-        if (!enumDtp) return stmtsp;
-        FileLine* const fl = writeVarp->fileline();
-        std::string range = "(or";
-        for (const AstEnumItem* const itemp : enumDtp->originalOrThisDTypep()->itemspList()) {
-            range += " (= __Ve (_ bv" + VN_AS(itemp->valuep(), Const)->num().toDecimalU() + " "
-                     + cvtToStr(enumDtp->width()) + "))";
-        }
-        range += ")";
-        AstNodeExpr* const namep = VN_AS(varExprp->nextp()->nextp(), NodeExpr);
-        AstCMethodHard* const markp
-            = new AstCMethodHard{fl, writeVarp->fromp()->cloneTree(false),
-                                 VCMethod::RANDOMIZER_MARK_ENUM, namep->cloneTree(false)};
-        markp->addPinsp(new AstConst{fl, AstConst::String{}, range});
-        markp->dtypeSetVoid();
-        stmtsp->addNext(markp->makeStmt());
-        return stmtsp;
-    }
-
     class NestedAccessPath final {
         AstMemberRef* m_topNestedArrayMemberRefp
             = nullptr;  // Top node of nested array/member access
@@ -291,7 +291,7 @@ class ConstraintExprVisitor final : public VNVisitor {
                 new AstConst{dtypep->fileline(), AstConst::Unsized64{}, 0});  // Dimension
 
             m_topNestedArrayMemberRefp = nullptr;
-            return makeRegistrationStmts(methodp);
+            return SmtUtil::makeRegistrationStmts(methodp);
         }
 
         AstNodeExpr* cloneName() { return m_nestedNameFormatTopp->cloneTree(false); }
@@ -1065,7 +1065,7 @@ class ConstraintExprVisitor final : public VNVisitor {
                     new AstSFormatF{fl, smtName + "." + idxFmt + "." + memberVarp->name(), false,
                                     new AstVarRef{fl, iterVarp, VAccess::READ}});
                 writeVarp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, 0ULL});
-                ifNonNullp->addThensp(makeRegistrationStmts(writeVarp));
+                ifNonNullp->addThensp(SmtUtil::makeRegistrationStmts(writeVarp));
             }
         }
     }
@@ -1212,7 +1212,7 @@ class ConstraintExprVisitor final : public VNVisitor {
         // A foreignMode variable with rand_mode is always registered (keeps it in the
         // solver for constraint evaluation), with its disabled state toggled so the
         // solver skips write-back when rand_mode is off.
-        initp->addStmtsp(makeRegistrationStmts(methodp));
+        initp->addStmtsp(SmtUtil::makeRegistrationStmts(methodp));
         if (varp->lifetime().isStatic() && randMode.usesMode) {
             AstCMethodHard* const markp = new AstCMethodHard{
                 varp->fileline(),
@@ -2571,7 +2571,7 @@ class ConstraintExprVisitor final : public VNVisitor {
                             new AstConst{fl, AstConst::Unsized64{}, randMode.index});
                     }
                     writeVarCallp->dtypeSetVoid();
-                    initp->addStmtsp(makeRegistrationStmts(writeVarCallp));
+                    initp->addStmtsp(SmtUtil::makeRegistrationStmts(writeVarCallp));
                 }
 
                 // A solver-sized container is resized between solve passes; joining the
@@ -2969,7 +2969,7 @@ class ConstraintExprVisitor final : public VNVisitor {
                     UASSERT_OBJ(taskp, arrModulep, "No new() in class");
                     initp = newInitBlockp(taskp);
                 }
-                initp->addStmtsp(makeRegistrationStmts(writeVarCallp));
+                initp->addStmtsp(SmtUtil::makeRegistrationStmts(writeVarCallp));
 
                 // Create solver constraints
                 AstSFormatF* const idxFormatp = new AstSFormatF{
@@ -5074,7 +5074,7 @@ public:
             writep->addPinsp(
                 new AstConst{fl, AstConst::Unsized64{},
                              static_cast<uint64_t>(arrVarp->dtypep()->dimensions(false).second)});
-            randomizeFuncp->addStmtsp(writep->makeStmt());
+            randomizeFuncp->addStmtsp(SmtUtil::makeRegistrationStmts(writep));
         }
         addStdRandomizeSetup(randomizeFuncp, holderp, stdrandp);
         for (AstVar* const arrVarp : arrays) {
