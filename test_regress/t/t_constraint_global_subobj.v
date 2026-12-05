@@ -83,6 +83,45 @@ class A4;
   endfunction
 endclass
 
+// Scenario 5 (sub-objects replaced after a randomize()): the constraints apply to
+// the new objects, whether from the owner or the sub-object's own class, directly
+// or through a nested sub-object, also in a copy of the owner.
+class C5;
+  rand bit [6:0] x;
+  rand bit [6:0] y;
+  constraint c_y {y > 100;}
+endclass
+
+class B5;
+  rand C5 c;
+  function new();
+    c = new();
+  endfunction
+endclass
+
+class A5;
+  rand C5 c;
+  rand B5 b;
+  constraint c_x {
+    c.x > 100;
+    b.c.x > 100;
+  }
+  function new();
+    c = new();
+    b = new();
+  endfunction
+  function void check();
+    repeat (20) begin
+      if (randomize() != 1) $stop;
+      if (c.x <= 100 || c.y <= 100 || b.c.x <= 100 || b.c.y <= 100) begin
+        $display("ERROR: replaced sub-object unconstrained: %0d %0d %0d %0d", c.x, c.y, b.c.x,
+                 b.c.y);
+        $stop;
+      end
+    end
+  endfunction
+endclass
+
 module t_constraint_global_subobj;
   B1 b1;
   SA2 a2;
@@ -90,6 +129,8 @@ module t_constraint_global_subobj;
   M3 m3;
   C3 s3;
   A4 a4;
+  A5 a5;
+  A5 a5_copy;
   int prevx, prevy, p3;
   bit varyx, varyy, vary3;
 
@@ -171,6 +212,18 @@ module t_constraint_global_subobj;
       $display("ERROR: a4.arr.size() should be 4, got %0d", a4.arr.size());
       $stop;
     end
+
+    // Scenario 5: sub-objects replaced after a randomize().
+    a5 = new();
+    a5.check();
+    a5.c = new();
+    a5.b.c = new();
+    a5.check();
+    a5.b = new();
+    a5.check();
+    a5_copy = new a5;
+    a5_copy.c = new();
+    a5_copy.check();
 
     $write("*-* All Finished *-*\n");
     $finish;
