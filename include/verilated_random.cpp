@@ -1051,7 +1051,7 @@ static void emitSolverSeed(std::ostream& os, VlRNG& rngr) {
     os << "(set-option :random-seed " << (VL_RANDOM_RNG_I(rngr) & 0x7fffffffU) << ")\n";
 }
 
-// The runtime's own symbols (these, the __Va<N> and __Vd<N> literals and the __Vcons<N>
+// The runtime's own symbols (these, __Ve, the __Va<N> and __Vd<N> literals and the __Vcons<N>
 // labels) use the __V prefix Verilator reserves, so no random variable shares them
 void VlRandomizer::emitDefines(std::ostream& os) const {
     os << "(define-fun __Vbv ((b Bool)) (_ BitVec 1) (ite b #b1 #b0))\n";
@@ -1067,6 +1067,15 @@ void VlRandomizer::emitDeclares(std::ostream& os, bool pinCurrent) const {
         os << "(declare-fun " << var.first << " () ";
         var.second->emitType(os);
         os << ")\n";
+        const auto rangeIt = m_enumRanges.find(var.first);
+        if (rangeIt != m_enumRanges.end()) {
+            const int elements = var.second->totalWidth() / var.second->width();
+            for (int i = 0; i < elements; ++i) {
+                os << "(assert (let ((__Ve";
+                var.second->emitElement(os, i);
+                os << ")) " << rangeIt->second << "))\n";
+            }
+        }
         // Pin each var to its current value
         if (pinCurrent) {
             assert(var.second->dimension() == 0);
@@ -1817,9 +1826,14 @@ void VlRandomizer::clearConstraints() {
 void VlRandomizer::clearAll() {
     clearConstraints();
     m_vars.clear();
+    m_enumRanges.clear();
     m_randcVarNames.clear();
     m_randcUsedValues.clear();
     m_randcConstraintHash = 0;
+}
+
+void VlRandomizer::markEnum(const std::string& name, const std::string& range) {
+    m_enumRanges[name] = range;
 }
 
 void VlRandomizer::markRandc(const std::string& name) { m_randcVarNames.insert(name); }

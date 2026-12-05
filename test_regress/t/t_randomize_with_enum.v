@@ -47,6 +47,48 @@ class withOtherConstraint;
   endfunction
 endclass
 
+typedef enum bit [39:0] {
+  WA = 40'h1,
+  WB = 40'h80_0000_0005,
+  WC = 40'hff_0000_0000
+} wide_t;
+
+class withArrays;
+  rand sparse_t fixed[3:1];
+  rand sparse_t multi[2][3];
+  rand sparse_t dyn[];
+  rand sparse_t sized[];
+  rand sparse_t que[$];
+  rand sparse_t assoc[int];
+  rand sparse_t uniq[3];
+  rand sparse_t reduced[3];
+  rand wide_t wide[2];
+
+  constraint c {
+    fixed[2] != A;
+    multi[1][2] != A;
+    foreach (dyn[i]) dyn[i] != A;
+    sized.size() == 3;
+    foreach (sized[i]) sized[i] != A;
+    foreach (que[i]) que[i] != A;
+    foreach (assoc[i]) assoc[i] != A;
+    unique {uniq};
+    reduced.or() != 4'hd;
+    wide[0] != WA;
+  }
+
+  function new();
+    dyn = new[3];
+    que = '{A, A, A};
+    assoc[3] = A;
+    assoc[70] = A;
+  endfunction
+endclass
+
+class withoutConstraintArray;
+  rand sparse_t a[3];
+endclass
+
 module t;
   withConstraint wc;
   withoutConstraint woc;
@@ -99,6 +141,42 @@ module t;
         rand_result = std::randomize(v) with {v != A;};
         `checkd(rand_result, 1);
         `checkd(v inside {B, C}, 1);
+      end
+    end
+
+    // Test: A non-enum variable named as an enum randomized before
+    begin
+      bit [3:0] v;
+      rand_result = std::randomize(v) with {v == 7;};
+      `checkd(rand_result, 1);
+      `checkd(v, 7);
+    end
+
+    // Test: Arrays of enums
+    begin
+      automatic withArrays ac = new;
+      automatic withoutConstraintArray woac = new;
+      repeat (20) begin
+        rand_result = ac.randomize();
+        `checkd(rand_result, 1);
+        `checkd(ac.fixed[2] inside {B, C}, 1);
+        `checkd(ac.multi[1][2] inside {B, C}, 1);
+        `checkd(ac.wide[0] inside {WB, WC}, 1);
+        `checkd(ac.wide[1] inside {WA, WB, WC}, 1);
+        foreach (ac.fixed[i]) `checkd(ac.fixed[i] inside {A, B, C}, 1);
+        foreach (ac.multi[i, j]) `checkd(ac.multi[i][j] inside {A, B, C}, 1);
+        foreach (ac.dyn[i]) `checkd(ac.dyn[i] inside {B, C}, 1);
+        `checkd(ac.sized.size(), 3);
+        foreach (ac.sized[i]) `checkd(ac.sized[i] inside {B, C}, 1);
+        foreach (ac.que[i]) `checkd(ac.que[i] inside {B, C}, 1);
+        foreach (ac.assoc[i]) `checkd(ac.assoc[i] inside {B, C}, 1);
+        foreach (ac.uniq[i]) `checkd(ac.uniq[i] inside {A, B, C}, 1);
+        foreach (ac.reduced[i]) `checkd(ac.reduced[i] inside {A, B, C}, 1);
+
+        rand_result = woac.randomize() with {a[0] != A;};
+        `checkd(rand_result, 1);
+        `checkd(woac.a[0] inside {B, C}, 1);
+        foreach (woac.a[i]) `checkd(woac.a[i] inside {A, B, C}, 1);
       end
     end
 

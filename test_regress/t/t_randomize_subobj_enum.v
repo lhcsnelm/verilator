@@ -66,6 +66,23 @@ module t;
     endfunction
   endclass
 
+  class ConstrainedObj;
+    rand InnerObj inner;
+    rand InnerObj objs[2];
+    rand MiddleObj mids[2];
+    constraint c {
+      inner.state != IDLE;
+      foreach (objs[i]) objs[i].color != RED;
+      foreach (mids[i]) mids[i].inner.state != IDLE;
+    }
+
+    function new();
+      inner = new();
+      foreach (objs[i]) objs[i] = new();
+      foreach (mids[i]) mids[i] = new();
+    endfunction
+  endclass
+
   initial begin
     int randomize_result;
     OuterObj obj;
@@ -87,6 +104,25 @@ module t;
       `checkd(randomize_result, 1);
       `check_enum_color(top.mid.inner.color)
       `check_enum_state(top.mid.inner.state)
+    end
+
+    // Test sub-object enums constrained by the class and by a with clause
+    begin
+      automatic ConstrainedObj con = new();
+      repeat (20) begin
+        randomize_result = con.randomize();
+        `checkd(randomize_result, 1);
+        `checkd(con.inner.state inside {RUN, STOP}, 1);
+        foreach (con.objs[i]) begin
+          `checkd(con.objs[i].color inside {GREEN, BLUE}, 1);
+          `check_enum_state(con.objs[i].state)
+        end
+        foreach (con.mids[i]) `checkd(con.mids[i].inner.state inside {RUN, STOP}, 1);
+
+        randomize_result = top.randomize() with {mid.inner.state != IDLE;};
+        `checkd(randomize_result, 1);
+        `checkd(top.mid.inner.state inside {RUN, STOP}, 1);
+      end
     end
 
     $write("*-* All Finished *-*\n");

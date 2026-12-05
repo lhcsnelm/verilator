@@ -276,6 +276,7 @@ class VlRandomizer VL_NOT_FINAL {
     const VlQueue<CData>* m_static_randmodep = nullptr;  // Static rand_mode state (shared)
     std::unordered_set<std::string> m_staticVars;  // Names of static rand vars
     int m_index = 0;  // Internal counter for key generation
+    std::map<std::string, std::string> m_enumRanges;  // SMT range of each enum variable
     std::set<std::string> m_randcVarNames;  // Names of randc variables for cyclic tracking
     std::map<std::string, std::set<uint64_t>>
         m_randcUsedValues;  // Previously used values per randc var (exclusion-based cycling)
@@ -963,6 +964,9 @@ public:
     void disable_soft(const std::string& varName);
     void clearConstraints();
     void clearAll();  // Clear both constraints and variables
+    // Limit an enum variable, or each element of an enum array, to the values for which the
+    // SMT condition 'range' on __Ve holds
+    void markEnum(const std::string& name, const std::string& range);
     void markRandc(const std::string& name);  // Mark variable as randc for cyclic tracking
     void solveBefore(const std::string& beforeName,
                      const std::string& afterName);  // Register solve-before ordering
