@@ -20,6 +20,11 @@ module t_std_randomize_queue;
   // Dynamic array variables
   bit [7:0] dyn8[];
 
+  // Elements narrower or wider than a C++ word
+  bit [3:0] q4[$];
+  bit [63:0] q64[$];
+  bit [95:0] dyn96[];
+
   int i;
 
   initial begin
@@ -71,6 +76,23 @@ module t_std_randomize_queue;
       end
       // With 15 random 8-bit values, expect most non-zero
       if (non_zero < 10) `stop;
+    end
+
+    // Test: Each element gets random bits of its own width
+    q4 = {4'd0, 4'd0, 4'd0};
+    q64 = {64'd0, 64'd0};
+    dyn96 = new[2];
+    begin
+      automatic int high_non_zero = 0;
+      repeat (5) begin
+        randomize_result = std::randomize(q4, q64, dyn96);
+        `checkd(randomize_result, 1);
+        foreach (q4[n]) if (int'(q4[n]) > 15) `stop;
+        foreach (q64[n]) if (q64[n][63:32] != 0) high_non_zero++;
+        foreach (dyn96[n]) if (dyn96[n][95:64] != 0) high_non_zero++;
+      end
+      // With 20 random 32-bit upper halves, expect most non-zero
+      if (high_non_zero < 15) `stop;
     end
 
     $write("*-* All Finished *-*\n");
