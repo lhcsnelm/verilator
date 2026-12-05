@@ -257,7 +257,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
     bool m_inStdWith = false;  // True when inside a 'with {}' clause
     std::set<AstNodeVarRef*> m_staticRefs;  // References to static variables under `with` clauses
     AstWith* m_withp = nullptr;  // Current 'with' constraint node
-    const AstClass* m_constraintClassp = nullptr;  // Class of the current class constraint
+    const AstClass* m_constraintClassp = nullptr;  // Class randomized by current constraint
 
     // METHODS
     // Mark all rand variables in IS_RANDOMIZED_GLOBAL classes as globalConstrained
@@ -592,6 +592,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
     void visit(AstNodeFTaskRef* nodep) override {
         if (nodep->classOrPackagep() && nodep->classOrPackagep()->name() == "std")
             m_stdRandCallp = nodep;
+        VL_RESTORER(m_constraintClassp);
+        if (nodep->withp()) m_constraintClassp = VN_CAST(nodep->classOrPackagep(), Class);
         iterateChildrenConst(nodep);
         if (nodep->name() == "rand_mode") {
             AstMethodCall* const methodCallp = VN_CAST(nodep, MethodCall);
@@ -1025,16 +1027,10 @@ class CaptureVisitor final : public VNVisitor {
         if (varIsParam) return CaptureMode::CAP_VALUE;
         // Static var in function (will not be inlined, because it's in class)
         if (callerIsClass && varIsFuncLocal) return CaptureMode::CAP_VALUE;
-        // Static class members don't need 'this' capture;
-        // V3Class will move both the function and the member to __Vclpkg
-        if (varIsFieldOfCaller && varRefp->varp()->lifetime().isStatic())
-            return CaptureMode::CAP_NO;
+        // Static class members are reachable from anywhere; V3Class moves them to __Vclpkg.
+        // The solver must write the member itself, not a copy.
+        if (varClassp && varRefp->varp()->lifetime().isStatic()) return CaptureMode::CAP_NO;
         if (callerIsClass && varIsFieldOfCaller) return CaptureMode::CAP_THIS;
-        // Static member of a different class: V3Width replaces AstMemberRef with a bare
-        // AstVarRef (classOrPackagep set). Capture current value as a function argument.
-        if (callerIsClass && varClassp && !varIsFieldOfCaller
-            && varRefp->varp()->lifetime().isStatic())
-            return CaptureMode::CAP_VALUE;
         UASSERT_OBJ(!callerIsClass, varRefp, "Invalid reference?");
         return CaptureMode::CAP_VALUE;
     }
