@@ -1047,12 +1047,8 @@ class ConstraintExprVisitor final : public VNVisitor {
             new AstAdd{fl, new AstConst{fl, 1}, new AstVarRef{fl, iterVarp, VAccess::READ}}});
 
         varp->user3(true);
-        AstBegin* initp = m_inlineInitBlockp;
-        if (!initp) {
-            AstNodeFTask* const taskp = VN_AS(m_memberMap.findMember(varClassp, "new"), NodeFTask);
-            UASSERT_OBJ(taskp, varClassp, "No new() in class");
-            initp = newInitBlockp(taskp);
-        }
+        // In randomize(), as the elements may have changed since the previous call
+        AstBegin* const initp = getInitp(varp, true, varClassp);
         // At the beginning, so declared before referenced
         initp->addDeclsp(iterVarp);
         if (assocDtp) {
@@ -1067,6 +1063,12 @@ class ConstraintExprVisitor final : public VNVisitor {
             initp->addStmtsp(firstp->makeStmt());
             loopp->addStmtsp(nextp->makeStmt());
         }
+        // Registrations of elements no longer in the array would be written to freed objects
+        AstCMethodHard* const forgetp = new AstCMethodHard{
+            fl, new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READWRITE},
+            VCMethod::RANDOMIZER_FORGET_VARS, new AstConst{fl, AstConst::String{}, smtName + "."}};
+        forgetp->dtypeSetVoid();
+        initp->addStmtsp(forgetp->makeStmt());
         initp->addStmtsp(stmtsp);
     }
 
@@ -3996,7 +3998,13 @@ class SolverSmtLowering final : public V3SolverLowering {
             });
             UASSERT_OBJ(!(hasRegistration && foundClearConstraints), stmtp,
                         "Block containing both variable registration and constraint clearing");
-            if (hasRegistration) targetp->addStmtsp(stmtp->cloneTree(false));
+            // A block copied already from a nearer ancestor, under its unique name, again would
+            // declare its variables twice
+            const AstBegin* const beginp = VN_CAST(stmtp, Begin);
+            const bool copied = beginp && targetp->exists([&](const AstBegin* otherp) {
+                return otherp->name() == beginp->name();
+            });
+            if (hasRegistration && !copied) targetp->addStmtsp(stmtp->cloneTree(false));
             if (foundClearConstraints) break;
         }
     }
@@ -4509,41 +4517,7 @@ public:
                     randomizeFuncp->addStmtsp(sizeMethodp->makeStmt());
                 }
 
-                if (isDynArrOfClassTypeRecurse(arrVarp->dtypep())) {
-                    const uint32_t unpackedDims = arrVarp->dtypep()->dimensions(false).second;
-                    if (unpackedDims > 1) {
-                        // A genuinely nested (unpackedDims > 1) dynamic array of
-                        // class-typed elements already hits unrelated, pre-existing
-                        // unsupported-constraint/internal-error paths well before
-                        // reaching a randomize() with {} two-phase solve, so this
-                        // can't currently be exercised from here.
-                        arrVarp->v3warn(  // LCOV_EXCL_LINE
-                            E_UNSUPPORTED,
-                            "Unsupported: Nested array element access in global constraint");
-                    }
-                    continue;
-                }
-                AstCMethodHard* const methodp
-                    = new AstCMethodHard{fl, new AstVarRef{fl, localGenp, VAccess::READWRITE},
-                                         VCMethod::RANDOMIZER_WRITE_VAR};
-                methodp->dtypeSetVoid();
-
-                AstNodeModule* const arrClassp = VN_AS(arrVarp->user2p(), NodeModule);
-                AstVarRef* const varRefp = new AstVarRef{fl, arrClassp, arrVarp, VAccess::WRITE};
-                varRefp->classOrPackagep(arrClassp);
-                methodp->addPinsp(varRefp);
-
-                const uint32_t dimension = arrVarp->dtypep()->dimensions(false).second;
-
-                const size_t width = SmtUtil::arrayElementDTypep(arrVarp->dtypep())->width();
-                methodp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, width});
-                AstNodeExpr* const varnamep = new AstCExpr{
-                    fl, AstCExpr::Pure{}, "\"" + arrVarp->name() + "\"", arrVarp->width()};
-                varnamep->dtypep(arrVarp->dtypep());
-                methodp->addPinsp(varnamep);
-                methodp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, dimension});
-
-                randomizeFuncp->addStmtsp(methodp->makeStmt());
+                addArrayElemRefresh(fl, arrVarp, randomizeFuncp, localGenp);
             }
 
             expandUniqueElementList(capturedClonep->declsp());
