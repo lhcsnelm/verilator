@@ -2699,7 +2699,6 @@ class RandomizeVisitor final : public VNVisitor {
                                       new AstVarRef{fl, prevVarp, VAccess::READ}});
                 }
 
-                const size_t width = exprp->width();
                 basicMethodp->addPinsp(
                     new AstVarRef{exprp->fileline(), refvarp, VAccess::READWRITE});
 
@@ -2710,8 +2709,8 @@ class RandomizeVisitor final : public VNVisitor {
                 if (AstEnumDType* const enumDtp = VN_CAST(elemDtp, EnumDType)) {
                     basicMethodp->addPinsp(enumValueTabRefp(enumDtp));
                 } else {
-                    basicMethodp->addPinsp(
-                        new AstConst{nodep->fileline(), AstConst::Unsized64{}, width});
+                    basicMethodp->addPinsp(new AstConst{nodep->fileline(), AstConst::Unsized64{},
+                                                        static_cast<uint64_t>(elemDtp->width())});
                 }
                 basicMethodp->dtypeSetBit();
 

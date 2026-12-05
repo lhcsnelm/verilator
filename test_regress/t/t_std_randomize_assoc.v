@@ -16,6 +16,8 @@ module t_std_randomize_assoc;
   // Associative array variables
   int assoc_int[int];
   bit [7:0] assoc_byte[string];
+  bit [3:0] assoc_4[int];
+  bit [95:0] assoc_96[int];
 
   initial begin
     int randomize_result;
@@ -47,6 +49,23 @@ module t_std_randomize_assoc;
       end
       // With 10 random int values, expect most non-zero
       if (non_zero < 7) `stop;
+    end
+
+    // Test: Each element gets random bits of its own width
+    assoc_4[0] = 0;
+    assoc_4[1] = 0;
+    assoc_96[0] = 0;
+    assoc_96[1] = 0;
+    begin
+      automatic int high_non_zero = 0;
+      repeat (5) begin
+        randomize_result = std::randomize(assoc_4, assoc_96);
+        `checkd(randomize_result, 1);
+        foreach (assoc_4[i]) if (int'(assoc_4[i]) > 15) `stop;
+        foreach (assoc_96[i]) if (assoc_96[i][95:64] != 0) high_non_zero++;
+      end
+      // With 10 random 32-bit upper words, expect most non-zero
+      if (high_non_zero < 7) `stop;
     end
 
     $write("*-* All Finished *-*\n");
