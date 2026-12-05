@@ -2703,8 +2703,16 @@ class RandomizeVisitor final : public VNVisitor {
                 basicMethodp->addPinsp(
                     new AstVarRef{exprp->fileline(), refvarp, VAccess::READWRITE});
 
-                basicMethodp->addPinsp(
-                    new AstConst{nodep->fileline(), AstConst::Unsized64{}, width});
+                AstNodeDType* elemDtp = exprp->dtypep()->skipRefToEnump(true);
+                while (elemDtp->isNonPackedArray()) {
+                    elemDtp = elemDtp->subDTypep()->skipRefToEnump(true);
+                }
+                if (AstEnumDType* const enumDtp = VN_CAST(elemDtp, EnumDType)) {
+                    basicMethodp->addPinsp(enumValueTabRefp(enumDtp));
+                } else {
+                    basicMethodp->addPinsp(
+                        new AstConst{nodep->fileline(), AstConst::Unsized64{}, width});
+                }
                 basicMethodp->dtypeSetBit();
 
                 basicStmtsp = AstNode::addNextNull(

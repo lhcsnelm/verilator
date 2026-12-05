@@ -1013,33 +1013,44 @@ private:
         return true;
     }
 
+    // Enum specialization, picks one of the enum's values
+    template <typename T, std::size_t N_Items>
+    bool basicStdRandomizationImpl(T& value, const VlUnpacked<T, N_Items>& items) {
+        value = items[VL_RANDOM_RNG_I(m_rng) % N_Items];
+        return true;
+    }
+
 public:
+    // The domain is the width to randomize, or for an enum the table of its values
+
     // Scalar/wide randomization
-    template <typename T>
-    bool basicStdRandomization(T& value, size_t width) {
-        return basicStdRandomizationImpl(value, width);
+    template <typename T, typename T_Domain>
+    bool basicStdRandomization(T& value, const T_Domain& domain) {
+        return basicStdRandomizationImpl(value, domain);
     }
 
     // Unpacked array randomization
-    template <typename T_Unpacked, std::size_t N_Depth>
-    bool basicStdRandomization(VlUnpacked<T_Unpacked, N_Depth>& value, size_t width) {
-        for (size_t i = 0; i < N_Depth; ++i) { basicStdRandomization(value.operator[](i), width); }
+    template <typename T_Unpacked, std::size_t N_Depth, typename T_Domain>
+    bool basicStdRandomization(VlUnpacked<T_Unpacked, N_Depth>& value, const T_Domain& domain) {
+        for (size_t i = 0; i < N_Depth; ++i) {
+            basicStdRandomization(value.operator[](i), domain);
+        }
         return true;
     }
 
     // Queue/dynamic array randomization
-    template <typename T_Value, size_t N_MaxSize>
-    bool basicStdRandomization(VlQueue<T_Value, N_MaxSize>& value, size_t width) {
-        for (int i = 0; i < value.size(); ++i) { basicStdRandomization(value.atWrite(i), width); }
+    template <typename T_Value, size_t N_MaxSize, typename T_Domain>
+    bool basicStdRandomization(VlQueue<T_Value, N_MaxSize>& value, const T_Domain& domain) {
+        for (int i = 0; i < value.size(); ++i) { basicStdRandomization(value.atWrite(i), domain); }
         return true;
     }
 
     // Associative array randomization
-    template <typename T_Key, typename T_Value>
-    bool basicStdRandomization(VlAssocArray<T_Key, T_Value>& value, size_t width) {
+    template <typename T_Key, typename T_Value, typename T_Domain>
+    bool basicStdRandomization(VlAssocArray<T_Key, T_Value>& value, const T_Domain& domain) {
         T_Key key;
         for (int exists = value.first(key); exists; exists = value.next(key)) {
-            basicStdRandomization(value.atWrite(key), width);
+            basicStdRandomization(value.atWrite(key), domain);
         }
         return true;
     }
