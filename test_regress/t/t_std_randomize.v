@@ -38,6 +38,17 @@ endclass
 
 parameter int PARAM = 123;
 
+typedef enum bit [3:0] {
+  ENUM_A = 1,
+  ENUM_B = 5,
+  ENUM_C = 9
+} enum_t;
+
+typedef enum bit [69:0] {
+  WIDE_A = 70'h5,
+  WIDE_B = 70'h20_0000_0000_0000_0000
+} wide_enum_t;
+
 module t_scope_std_randomize;
   bit [7:0] addr;
   bit [15:0] data;
@@ -51,6 +62,11 @@ module t_scope_std_randomize;
   int y = 50;
   int arr1[2];
   int arr2[2];
+  enum_t en;
+  enum_t en_arr[2][2];
+  enum_t en_queue[$];
+  enum_t en_assoc[int];
+  wide_enum_t en_wide;
 
   function bit run();
     int ready;
@@ -148,6 +164,24 @@ module t_scope_std_randomize;
     arr2[0] = 42;
     void'(std::randomize(arr1[0]) with { arr1[0] == arr2[0]; });
     if (arr1[0] != 42) $stop;
+
+    // Test that an enum only gets values that it names
+    en_queue = '{ENUM_A, ENUM_A};
+    en_assoc[7] = ENUM_A;
+    repeat (20) begin
+      randomize_result = std::randomize(en, en_arr, en_queue, en_assoc, en_wide);
+      `checkd(randomize_result, 1);
+      if (!(en inside {ENUM_A, ENUM_B, ENUM_C})) `stop;
+      foreach (en_arr[i, j]) if (!(en_arr[i][j] inside {ENUM_A, ENUM_B, ENUM_C})) `stop;
+      foreach (en_queue[i]) if (!(en_queue[i] inside {ENUM_A, ENUM_B, ENUM_C})) `stop;
+      if (!(en_assoc[7] inside {ENUM_A, ENUM_B, ENUM_C})) `stop;
+      if (!(en_wide inside {WIDE_A, WIDE_B})) `stop;
+
+      // Also when the 'with' clause does not name the enum
+      randomize_result = std::randomize(en, x) with { x < 9; };
+      `checkd(randomize_result, 1);
+      if (!(en inside {ENUM_A, ENUM_B, ENUM_C})) `stop;
+    end
 
     $write("*-* All Finished *-*\n");
     $finish;

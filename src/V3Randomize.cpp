@@ -2691,32 +2691,6 @@ class RandomizeVisitor final : public VNVisitor {
                                       new AstVarRef{fl, prevVarp, VAccess::READ}});
                 }
 
-                // A variable of an enumeration type takes one of its values (IEEE 1800-2023 18.4)
-                if (AstEnumDType* const enumDtp
-                    = VN_CAST(exprp->dtypep()->skipRefToEnump(), EnumDType)) {
-                    FileLine* const fl = exprp->fileline();
-                    AstNodeExpr* const randp = new AstRand{fl, nullptr, false};
-                    randp->dtypeSetUInt32();
-                    AstNodeExpr* const indexp = new AstModDiv{
-                        fl, randp, new AstConst{fl, static_cast<uint32_t>(enumDtp->itemCount())}};
-                    indexp->dtypeSetUInt32();
-                    // Drawn once, as a wide value is assigned word by word
-                    AstVar* const indexVarp
-                        = new AstVar{fl, VVarType::BLOCKTEMP, "__Vindex"s + std::to_string(argn),
-                                     indexp->dtypep()};
-                    indexVarp->funcLocal(true);
-                    indexVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
-                    randomizeFuncp->addDeclsp(indexVarp);
-                    basicStmtsp = AstNode::addNextNull(
-                        basicStmtsp,
-                        new AstAssign{fl, new AstVarRef{fl, indexVarp, VAccess::WRITE}, indexp});
-                    basicStmtsp = AstNode::addNextNull(
-                        basicStmtsp, new AstAssign{fl, new AstVarRef{fl, refvarp, VAccess::WRITE},
-                                                   new AstArraySel{fl, enumValueTabRefp(enumDtp),
-                                                                   new AstVarRef{fl, indexVarp,
-                                                                                 VAccess::READ}}});
-                    continue;
-                }
                 AstCMethodHard* const basicMethodp = new AstCMethodHard{
                     nodep->fileline(),
                     new AstVarRef{nodep->fileline(), stdrandp, VAccess::READWRITE},
@@ -2725,8 +2699,16 @@ class RandomizeVisitor final : public VNVisitor {
                 basicMethodp->addPinsp(
                     new AstVarRef{exprp->fileline(), refvarp, VAccess::READWRITE});
 
-                basicMethodp->addPinsp(
-                    new AstConst{nodep->fileline(), AstConst::Unsized64{}, width});
+                AstNodeDType* elemDtp = exprp->dtypep()->skipRefToEnump(true);
+                while (elemDtp->isNonPackedArray()) {
+                    elemDtp = elemDtp->subDTypep()->skipRefToEnump(true);
+                }
+                if (AstEnumDType* const enumDtp = VN_CAST(elemDtp, EnumDType)) {
+                    basicMethodp->addPinsp(enumValueTabRefp(enumDtp));
+                } else {
+                    basicMethodp->addPinsp(
+                        new AstConst{nodep->fileline(), AstConst::Unsized64{}, width});
+                }
                 basicMethodp->dtypeSetBit();
 
                 basicStmtsp = AstNode::addNextNull(
