@@ -122,6 +122,37 @@ class A5;
   endfunction
 endclass
 
+// Scenario 6 (inherited constraint): a derived class randomized with an inline
+// constraint first does not keep the constraint from applying to another class.
+typedef struct {
+  rand bit [6:0] a;
+  rand bit [6:0] b;
+} st6_t;
+
+class C6;
+  rand bit [6:0] x;
+endclass
+
+class A6;
+  rand C6 c;
+  rand st6_t st;
+  constraint c_x {
+    c.x inside {[100 : 119]};
+    st.a inside {[20 : 29]};
+  }
+  function new();
+    c = new();
+  endfunction
+endclass
+
+class B6 extends A6;
+  rand bit [2:0] m;
+endclass
+
+class L6 extends B6;
+  rand bit [4:0] l;
+endclass
+
 module t_constraint_global_subobj;
   B1 b1;
   SA2 a2;
@@ -131,6 +162,8 @@ module t_constraint_global_subobj;
   A4 a4;
   A5 a5;
   A5 a5_copy;
+  B6 b6;
+  L6 l6;
   int prevx, prevy, p3;
   bit varyx, varyy, vary3;
 
@@ -224,6 +257,19 @@ module t_constraint_global_subobj;
     a5_copy = new a5;
     a5_copy.c = new();
     a5_copy.check();
+
+    // Scenario 6: the derived class randomized with an inline constraint, then the middle one.
+    l6 = new();
+    if (l6.randomize() with {l > 0;} != 1) $stop;
+    if (!(l6.c.x inside {[100 : 119]}) || !(l6.st.a inside {[20 : 29]}) || l6.l == 0) $stop;
+    b6 = new();
+    repeat (20) begin
+      if (b6.randomize() != 1) $stop;
+      if (!(b6.c.x inside {[100 : 119]}) || !(b6.st.a inside {[20 : 29]})) begin
+        $display("ERROR: inherited constraint not applied: %0d %0d", b6.c.x, b6.st.a);
+        $stop;
+      end
+    end
 
     $write("*-* All Finished *-*\n");
     $finish;
