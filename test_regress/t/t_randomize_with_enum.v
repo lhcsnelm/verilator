@@ -89,6 +89,41 @@ class withoutConstraintArray;
   rand sparse_t a[3];
 endclass
 
+typedef struct {
+  rand sparse_t e;
+  rand sparse_t a[2];
+  rand wide_t w;
+  rand bit [3:0] x;
+} fields_t;
+
+typedef struct {
+  rand fields_t inner;
+  rand sparse_t f;
+} nested_t;
+
+class withStructs;
+  rand fields_t s;
+  rand fields_t fixed[2];
+  rand fields_t dyn[];
+  rand nested_t n;
+
+  constraint c {
+    s.e != A;
+    s.a[0] != A;
+    fixed[1].e != A;
+    foreach (dyn[i]) dyn[i].x > 3;
+    n.inner.e != A;
+  }
+
+  function new();
+    dyn = new[2];
+  endfunction
+endclass
+
+class withoutConstraintStruct;
+  rand fields_t s;
+endclass
+
 module t;
   withConstraint wc;
   withoutConstraint woc;
@@ -177,6 +212,30 @@ module t;
         `checkd(rand_result, 1);
         `checkd(woac.a[0] inside {B, C}, 1);
         foreach (woac.a[i]) `checkd(woac.a[i] inside {A, B, C}, 1);
+      end
+    end
+
+    // Test: Enum fields of structs
+    begin
+      automatic withStructs sc = new;
+      automatic withoutConstraintStruct wocs = new;
+      repeat (20) begin
+        rand_result = sc.randomize();
+        `checkd(rand_result, 1);
+        `checkd(sc.s.e inside {B, C}, 1);
+        `checkd(sc.s.a[0] inside {B, C}, 1);
+        `checkd(sc.s.a[1] inside {A, B, C}, 1);
+        `checkd(sc.s.w inside {WA, WB, WC}, 1);
+        `checkd(sc.fixed[0].e inside {A, B, C}, 1);
+        `checkd(sc.fixed[1].e inside {B, C}, 1);
+        foreach (sc.dyn[i]) `checkd(sc.dyn[i].e inside {A, B, C}, 1);
+        `checkd(sc.n.inner.e inside {B, C}, 1);
+        `checkd(sc.n.f inside {A, B, C}, 1);
+
+        rand_result = wocs.randomize() with {s.e != A;};
+        `checkd(rand_result, 1);
+        `checkd(wocs.s.e inside {B, C}, 1);
+        `checkd(wocs.s.w inside {WA, WB, WC}, 1);
       end
     end
 

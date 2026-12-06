@@ -161,6 +161,9 @@ public:
     virtual std::vector<std::string> runtimeCppFiles() const VL_MT_DISABLED = 0;
     // Flags for VM_USER_CFLAGS of the generated makefile, from the environment
     virtual std::vector<std::string> runtimeCFlags() const VL_MT_DISABLED = 0;
+    // The runtime's limit on the values of an enum, or of each element of an array of them,
+    // taken by its markEnum(); empty for other types
+    virtual std::string enumRange(AstNodeDType* dtypep) const VL_MT_DISABLED = 0;
 
     // Lowering for one V3Randomize pass, sharing the given state with the front end
     virtual std::unique_ptr<V3SolverLowering>
