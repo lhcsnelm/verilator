@@ -491,6 +491,8 @@ public:
     void set_var_disabled(const std::string& name) { m_disabledVars.insert(name); }
     // Clear disabled state for a variable
     void clear_var_disabled(const std::string& name) { m_disabledVars.erase(name); }
+    // Forget the variables registered under names starting with 'prefix'
+    void forget_vars(const std::string& prefix);
 
     // ---  write_var to register variables  ---
     // Register scalar variable (non-struct, basic type). Replaces an earlier registration, as

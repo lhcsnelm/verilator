@@ -155,6 +155,7 @@ class ConstraintExprVisitor final : public VNVisitor {
                                          // (may be null, then new() is used)
     AstNodeFTask* const m_memberrefInitTaskp;  // Fallback for memberref write_var when
                                                // classp has no randomize() (inherited members)
+    AstNodeFTask* const m_setupTaskp;  // Setup task of the class constraint being processed
     AstVar* const m_genp;  // VlRandomizer variable of the class
     AstVar* m_randModeVarp;  // Relevant randmode state variable
     bool m_wantSingle = false;  // Whether to merge constraint expressions with LOGAND
@@ -165,6 +166,7 @@ class ConstraintExprVisitor final : public VNVisitor {
     std::set<std::string>& m_writtenVars;  // Track which variable paths have write_var generated
                                            // (shared across all constraints)
     std::set<std::string> m_inlineWrittenVars;  // Per-instance tracking for inline constraints
+                                                // and object arrays
     VInsertionSet<AstVar*>* m_sizeConstrainedArraysp = nullptr;  // Arrays with size constraints
     AstNodeExpr* m_conditionp = nullptr;  // Condition under which current expression is defined
                                           // (nullptr == always defined)
@@ -1046,12 +1048,11 @@ class ConstraintExprVisitor final : public VNVisitor {
             new AstAdd{fl, new AstConst{fl, 1}, new AstVarRef{fl, iterVarp, VAccess::READ}}});
 
         varp->user3(true);
-        AstBegin* initp = m_inlineInitBlockp;
-        if (!initp) {
-            AstNodeFTask* const taskp = VN_AS(m_memberMap.findMember(varClassp, "new"), NodeFTask);
-            UASSERT_OBJ(taskp, varClassp, "No new() in class");
-            initp = newInitBlockp(taskp);
-        }
+        // In the setup task, run by each randomize() of this class and the derived ones, as the
+        // elements may have changed since the previous call
+        UASSERT_OBJ(m_inlineInitBlockp || m_setupTaskp, varp, "No constraint setup task");
+        AstBegin* const initp
+            = m_inlineInitBlockp ? m_inlineInitBlockp : newInitBlockp(m_setupTaskp);
         // At the beginning, so declared before referenced
         initp->addDeclsp(iterVarp);
         if (assocDtp) {
@@ -1066,6 +1067,12 @@ class ConstraintExprVisitor final : public VNVisitor {
             initp->addStmtsp(firstp->makeStmt());
             loopp->addStmtsp(nextp->makeStmt());
         }
+        // Registrations of elements no longer in the array would be written to freed objects
+        AstCMethodHard* const forgetp = new AstCMethodHard{
+            fl, new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READWRITE},
+            VCMethod::RANDOMIZER_FORGET_VARS, new AstConst{fl, AstConst::String{}, smtName + "."}};
+        forgetp->dtypeSetVoid();
+        initp->addStmtsp(forgetp->makeStmt());
         initp->addStmtsp(stmtsp);
     }
 
@@ -1377,38 +1384,41 @@ class ConstraintExprVisitor final : public VNVisitor {
             = createVarExprp(nodep, randMode, smtName, isGlobalConstrained, memberRefp, varp);
         relinker.relink(exprp);
 
+        bool isClassRefArray = false;
+        bool isUnpackedClassRefArray = false;
+        AstClassRefDType* elemClassRefDtp = nullptr;
+        {
+            AstNodeDType* varDtp = varp->dtypep()->skipRefp();
+            if (varDtp->isNonPackedArray()) {
+                AstNodeDType* const elemDtp = varDtp->subDTypep()->skipRefp();
+                elemClassRefDtp = VN_CAST(elemDtp, ClassRefDType);
+                if (elemClassRefDtp) {
+                    isClassRefArray = true;
+                    isUnpackedClassRefArray = VN_IS(varDtp, UnpackArrayDType);
+                }
+            }
+        }
+        const bool objArrayHandle = !m_nestedAccessp && isClassRefArray && !memberRefp;
+
         // Global / inline / class-level member-select refs key on the full path
         // (so same-type sub-objects c1.x, c2.x stay distinct), and a foreign static
         // is registered in each class using it; a plain class-level variable keys
-        // on user3(). Inline 'with' dedups per function (own solver).
+        // on user3(). Inline 'with' dedups per function (own solver), and an object
+        // array per constraint, as each registers it in its own setup task.
+        const bool perInstance = m_inlineInitBlockp || objArrayHandle;
         const bool perClass = isGlobalConstrained || memberRefp || foreignStatic;
-        const bool alreadyWritten = m_inlineInitBlockp ? m_inlineWrittenVars.count(smtName) > 0
-                                    : perClass         ? m_writtenVars.count(smtName) > 0
-                                                       : varp->user3();
+        const bool alreadyWritten = perInstance ? m_inlineWrittenVars.count(smtName) > 0
+                                    : perClass  ? m_writtenVars.count(smtName) > 0
+                                                : varp->user3();
         const bool shouldWriteVar = !alreadyWritten;
         if (shouldWriteVar) {
             // Track this variable path as written
-            if (m_inlineInitBlockp)
+            if (perInstance)
                 m_inlineWrittenVars.insert(smtName);
             else if (perClass)
                 m_writtenVars.insert(smtName);
             // For global constraints, delete nodep after processing
             if (isGlobalConstrained && !nodep->backp()) VL_DO_DANGLING(pushDeletep(nodep), nodep);
-
-            bool isClassRefArray = false;
-            bool isUnpackedClassRefArray = false;
-            AstClassRefDType* elemClassRefDtp = nullptr;
-            {
-                AstNodeDType* varDtp = varp->dtypep()->skipRefp();
-                if (varDtp->isNonPackedArray()) {
-                    AstNodeDType* const elemDtp = varDtp->subDTypep()->skipRefp();
-                    elemClassRefDtp = VN_CAST(elemDtp, ClassRefDType);
-                    if (elemClassRefDtp) {
-                        isClassRefArray = true;
-                        isUnpackedClassRefArray = VN_IS(varDtp, UnpackArrayDType);
-                    }
-                }
-            }
 
             // A foreign static is registered in this class's randomize(), where its rand_mode,
             // held by its own class, is applied on each call
@@ -1424,7 +1434,7 @@ class ConstraintExprVisitor final : public VNVisitor {
                 }
                 // If randc, also emit markRandc() for cyclic tracking
                 if (varp->isRandC()) markRandc(varp, smtName, initp);
-            } else if (isClassRefArray && !memberRefp) {
+            } else if (objArrayHandle) {
                 createSolverArrayHandle(varp, elemClassRefDtp, classOrPackagep,
                                         isUnpackedClassRefArray, smtName);
             } else {
@@ -3065,10 +3075,12 @@ public:
                                    uint32_t* uniqueConstraintIdp, V3UniqueNames& uniqueNames,
                                    AstNodeFTask* memberrefInitTaskp = nullptr,
                                    VInsertionSet<AstVar*>* sizeConstrainedArraysp = nullptr,
-                                   AstNodeFTask* prepareConstrainedArraysp = nullptr)
+                                   AstNodeFTask* prepareConstrainedArraysp = nullptr,
+                                   AstNodeFTask* setupTaskp = nullptr)
         : m_classp{classp}
         , m_inlineInitBlockp{inlineInitp}
         , m_memberrefInitTaskp{memberrefInitTaskp}
+        , m_setupTaskp{setupTaskp}
         , m_genp{genp}
         , m_randModeVarp{randModeVarp}
         , m_memberMap{memberMap}
@@ -4137,7 +4149,8 @@ public:
                     ConstraintExprVisitor{
                         classp,        m_memberMap,  holderp->declsp(), nullptr,
                         genp,          randModeVarp, m_writtenVars,     &m_uniqueConstraintId,
-                        m_uniqueNames, randomizep,   &sizeArrays,       prepareArraysTaskp};
+                        m_uniqueNames, randomizep,   &sizeArrays,       prepareArraysTaskp,
+                        taskp};
                     SmtUtil::replaceWithLowered(holderp);
                 }
             });
