@@ -426,6 +426,7 @@ class EmitCHeader final : public EmitCBaseVisitorConst {
         // - memberIndices: Retrieve member indices
         // - memberWidth: Retrieve member width
         // - memberDimension: Retrieve member dimension
+        // - memberEnumRange: Retrieve the solver's limit on each enum member, empty for others
         if (sdtypep->isConstrainedRand()) {
             bool needComma = false;
             putns(sdtypep, "\nstd::vector<std::string> memberNames(void) const {\n");
@@ -443,6 +444,17 @@ class EmitCHeader final : public EmitCBaseVisitorConst {
 
             putns(sdtypep, "\nstd::vector<int> memberDimension(void) const {\n");
             emitMemberVector<AttributeType::DIMENSION>(sdtypep);
+
+            needComma = false;
+            putns(sdtypep, "\nstd::vector<std::string> memberEnumRange(void) const {\n");
+            puts("return {");
+            for (const AstMemberDType* const itemp : sdtypep->memberspList()) {
+                if (!itemp->isConstrainedRand()) continue;
+                if (needComma) puts(",\n");
+                putns(itemp, "\"" + v3Global.solverBackendp()->enumRange(itemp->dtypep()) + "\"");
+                needComma = true;
+            }
+            puts("};\n}\n");
 
             needComma = false;
             putns(sdtypep, "\nauto memberIndices(void) const {\n");

@@ -108,21 +108,27 @@ public:
         return dtypep;
     }
 
-    // Register a variable with the solver by the given write_var() call. The solver limits an
-    // enum, or each element of an array of them, to the enum's names.
-    static AstNodeStmt* makeRegistrationStmts(AstCMethodHard* writeVarp) {
-        AstNodeStmt* const stmtsp = writeVarp->makeStmt();
-        AstNodeExpr* const varExprp = writeVarp->pinsp();
-        const AstEnumDType* const enumDtp
-            = VN_CAST(arrayElementDTypep(varExprp->dtypep()), EnumDType);
-        if (!enumDtp) return stmtsp;
-        FileLine* const fl = writeVarp->fileline();
+    // SMT condition on __Ve holding for the enum's names, if dtypep is an enum or an array of
+    // them; empty otherwise
+    static std::string enumRange(AstNodeDType* dtypep) {
+        const AstEnumDType* const enumDtp = VN_CAST(arrayElementDTypep(dtypep), EnumDType);
+        if (!enumDtp) return "";
         std::string range = "(or";
         for (const AstEnumItem* const itemp : enumDtp->originalOrThisDTypep()->itemspList()) {
             range += " (= __Ve (_ bv" + VN_AS(itemp->valuep(), Const)->num().toDecimalU() + " "
                      + cvtToStr(enumDtp->width()) + "))";
         }
-        range += ")";
+        return range + ")";
+    }
+
+    // Register a variable with the solver by the given write_var() call. The solver limits an
+    // enum, or each element of an array of them, to the enum's names.
+    static AstNodeStmt* makeRegistrationStmts(AstCMethodHard* writeVarp) {
+        AstNodeStmt* const stmtsp = writeVarp->makeStmt();
+        AstNodeExpr* const varExprp = writeVarp->pinsp();
+        const std::string range = enumRange(varExprp->dtypep());
+        if (range.empty()) return stmtsp;
+        FileLine* const fl = writeVarp->fileline();
         AstNodeExpr* const namep = VN_AS(varExprp->nextp()->nextp(), NodeExpr);
         AstCMethodHard* const markp
             = new AstCMethodHard{fl, writeVarp->fromp()->cloneTree(false),
@@ -5151,4 +5157,8 @@ std::vector<std::string> V3SolverSmt::runtimeCFlags() const {
                             + V3OutFormatter::quoteNameControls(sampler) + "\"'");
     }
     return cflags;
+}
+
+std::string V3SolverSmt::enumRange(AstNodeDType* dtypep) const {
+    return SmtUtil::enumRange(dtypep);
 }

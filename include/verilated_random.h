@@ -881,6 +881,11 @@ public:
                        (baseName + "." + obj.memberNames()[I]).c_str(), obj.memberDimension()[I],
                        randmodeIdx),
              0)...};
+        const std::vector<std::string> names = obj.memberNames();
+        const std::vector<std::string> ranges = obj.memberEnumRange();
+        for (size_t i = 0; i < names.size(); ++i) {
+            if (!ranges[i].empty()) markEnum(baseName + "." + names[i], ranges[i]);
+        }
     }
 
     template <typename T, std::size_t... I>
