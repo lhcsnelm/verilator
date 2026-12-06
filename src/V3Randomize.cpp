@@ -1213,6 +1213,7 @@ class RandomizeVisitor final : public VNVisitor {
     //  AstClass::user2p()      -> AstVar*.  Rand mode state variable
     //  AstVar::user3()         -> bool. Handled in constraints (skipped by __VBasicRand)
     //  AstClass::user4p()      -> AstVar*.  Constraint mode state variable
+    //  AstConstraint::user4()  -> bool.  Global constraint, see classOwnsGlobalConstraint()
     //  AstNodeFTaskRef::user4() -> bool.  Processed
     //  Other user3/user4 fields are used by the solver back-end, see V3SolverSmt.cpp
     //  AstMemberRef::user2p()  -> AstNodeModule*. Pointer to containing module
@@ -1932,23 +1933,31 @@ class RandomizeVisitor final : public VNVisitor {
     // True if this class owns a global constraint: a member-select chain rooted
     // at a rand class-typed handle reaching into a sub-object, or a random static
     // member of another class (V3Width turns a member select of a static into a VarRef).
-    bool classOwnsGlobalConstraint(const AstClass* classp) const {
-        return classp->existsMember([&](const AstClass*, const AstConstraint* constrp) {
-            bool owns = false;
-            constrp->foreach([&](const AstNodeExpr* exprp) {
-                if (const AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
-                    if (refp->user1() && foreignStaticClassp(classp, refp->varp())) owns = true;
-                } else if (const AstMemberRef* const memberRefp = VN_CAST(exprp, MemberRef)) {
-                    const AstNode* const rootp
-                        = const_cast<AstMemberRef*>(memberRefp)->baseFromp(true);
-                    // Owns a sub-object constraint if the root is a class handle, or
-                    // an array/assoc/queue/unpacked array of class handles.
-                    const AstVarRef* const refp = VN_CAST(rootp, VarRef);
-                    if (refp && handleClassp(refp->varp())) owns = true;
-                }
-            });
-            return owns;
+    bool classOwnsGlobalConstraint(AstClass* classp) const {
+        bool owns = false;
+        classp->foreachMember([&](const AstClass* constrClassp, AstConstraint* constrp) {
+            // Kept on the constraint, as the first class lowering it takes its items
+            if (constrp->itemsp()) {
+                bool global = false;
+                constrp->foreach([&](const AstNodeExpr* exprp) {
+                    if (const AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
+                        if (refp->user1() && foreignStaticClassp(constrClassp, refp->varp())) {
+                            global = true;
+                        }
+                    } else if (const AstMemberRef* const memberRefp = VN_CAST(exprp, MemberRef)) {
+                        const AstNode* const rootp
+                            = const_cast<AstMemberRef*>(memberRefp)->baseFromp(true);
+                        // Owns a sub-object constraint if the root is a class handle, or
+                        // an array/assoc/queue/unpacked array of class handles.
+                        const AstVarRef* const refp = VN_CAST(rootp, VarRef);
+                        if (refp && handleClassp(refp->varp())) global = true;
+                    }
+                });
+                constrp->user4(global);
+            }
+            if (constrp->user4()) owns = true;
         });
+        return owns;
     }
     // Get or create __VrandCb_pre/__VrandCb_post task for nested callbacks
     AstTask* getCreateNestedCallbackTask(AstClass* classp, const string& suffix) {
