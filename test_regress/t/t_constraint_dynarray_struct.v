@@ -32,6 +32,17 @@ class InheritedStructArray extends StructArray;
   constraint c_inherited_value {values[2].value == 15;}
 endclass
 
+class UnrandomizedStructArray;
+  rand Entry values[];
+
+  constraint c_size {values.size() == 3;}
+
+  constraint c_value {values[2].value == 15;}
+endclass
+
+class DerivedStructArray extends UnrandomizedStructArray;
+endclass
+
 class AssocArrayControl;
   rand int values[int];
 
@@ -71,6 +82,7 @@ module t;
       automatic StructArray struct_array = new;
       automatic InheritedStructArray inherited_struct_array = new;
       automatic StructArray inline_struct_array = new;
+      automatic DerivedStructArray derived_struct_array = new;
       automatic AssocArrayControl assoc_array = new;
       automatic InheritedScalarArray inherited_scalar_array = new;
       automatic ScalarArray scalar_array = new;
@@ -90,6 +102,11 @@ module t;
       `checkd(inherited_struct_array.values[0].value, 0)
       `checkd(inherited_struct_array.values[1].value, 31)
       `checkd(inherited_struct_array.values[2].value, 15)
+
+      randomize_result = derived_struct_array.randomize();
+      `checkd(randomize_result, 1)
+      `checkd(derived_struct_array.values.size(), 3)
+      `checkd(derived_struct_array.values[2].value, 15)
 
       inline_struct_array.values = new[3];
       randomize_result = inline_struct_array.randomize() with {values[1].value == 31;};
