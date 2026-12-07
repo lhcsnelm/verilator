@@ -256,6 +256,18 @@ module t;
       end
     end
 
+    // Test: An enum with rand_mode off keeps a value the enum does not name
+    begin
+      automatic withConstraint fc = new;
+      fc.e = enum_t'(9);
+      fc.e.rand_mode(0);
+      rand_result = fc.randomize();
+      `checkd(rand_result, 1);
+      rand_result = fc.randomize() with {e != TWO;};
+      `checkd(rand_result, 1);
+      `checkd(fc.e, 9);
+    end
+
     $write("*-* all finished *-*\n");
     $finish;
   end

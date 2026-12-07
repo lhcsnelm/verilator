@@ -2001,10 +2001,11 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
     // Elements to be distinct, as named by unique constraints
     const std::vector<std::string> uniqueExprs = buildUniqueExprs();
     constraints.insert(constraints.end(), uniqueExprs.begin(), uniqueExprs.end());
-    // Each enum variable, or element of an array of them, to one of the enum's names
+    // Each enum variable, or element of an array of them, to one of the enum's names, unless
+    // it keeps its value
     for (size_t v = 0; v < vars.size() && !m_enumRanges.empty(); ++v) {
         const auto rangeIt = m_enumRanges.find(bases[v]);
-        if (rangeIt == m_enumRanges.end()) continue;
+        if (rangeIt == m_enumRanges.end() || frozen[v]) continue;
         std::string range = rangeIt->second;
         const std::string& name = vars[v].first;
         for (size_t pos = 0; (pos = range.find("__Ve", pos)) != std::string::npos;
@@ -3194,8 +3195,10 @@ void VlRandomizer::emitDeclares(std::ostream& os, bool pinCurrent) const {
         os << "(declare-fun " << var.first << " () ";
         var.second->emitType(os);
         os << ")\n";
+        // A var with rand_mode off is state, so may hold a value its enum does not name
+        const bool isFrozen = isFrozenVar(var.first, *var.second);
         const auto rangeIt = m_enumRanges.find(var.first);
-        if (rangeIt != m_enumRanges.end()) {
+        if (rangeIt != m_enumRanges.end() && !isFrozen) {
             const int elements = var.second->totalWidth() / var.second->width();
             for (int i = 0; i < elements; ++i) {
                 os << "(assert (let ((__Ve";
@@ -3204,7 +3207,7 @@ void VlRandomizer::emitDeclares(std::ostream& os, bool pinCurrent) const {
             }
         }
         // Pin each var to its current value, as one with rand_mode off keeps it
-        if (pinCurrent || isFrozenVar(var.first, *var.second)) emitPin(os, var.first, *var.second);
+        if (pinCurrent || isFrozen) emitPin(os, var.first, *var.second);
     }
 }
 
