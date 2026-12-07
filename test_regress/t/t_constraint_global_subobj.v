@@ -214,6 +214,64 @@ class B8;
   endfunction
 endclass
 
+// Scenario 9 (reductions of sub-objects' arrays): with and without 'with', through one or two
+// handles, also of an array whose size is solved or whose rand_mode is off.
+class C9;
+  rand bit [3:0] arr[];
+  rand bit [4:0] q[$];
+endclass
+
+class B9;
+  rand C9 c;
+  function new();
+    c = new();
+  endfunction
+endclass
+
+class A9;
+  rand C9 c;
+  rand B9 b;
+  rand bit [3:0] s, p, a, o, x, ws, wx;
+  rand bit [4:0] qs;
+  constraint c_red {
+    foreach (c.arr[i]) c.arr[i] > 2;
+    s == c.arr.sum();
+    p == c.arr.product();
+    a == c.arr.and();
+    o == c.arr.or();
+    x == c.arr.xor();
+    ws == c.arr.sum() with (4'(item + 1));
+    wx == c.arr.xor() with (item ^ 4'(item.index));
+    b.c.q.size() == 3;
+    qs == b.c.q.sum() with (item);
+    qs == 20;
+  }
+  function new();
+    c = new();
+    c.arr = new[3];
+    b = new();
+  endfunction
+  function void check();
+    bit [3:0] es = 0, ep = 1, ea = '1, eo = 0, ex = 0, ews = 0, ewx = 0;
+    foreach (c.arr[i]) begin
+      if (c.arr[i] <= 2) $stop;
+      es += c.arr[i];
+      ep *= c.arr[i];
+      ea &= c.arr[i];
+      eo |= c.arr[i];
+      ex ^= c.arr[i];
+      ews += 4'(c.arr[i] + 1);
+      ewx ^= c.arr[i] ^ 4'(i);
+    end
+    if (s != es || p != ep || a != ea || o != eo || x != ex || ws != ews || wx != ewx
+        || b.c.q.size() != 3 || b.c.q.sum() != 20) begin
+      $display("ERROR: a9 arr=%p s=%0d p=%0d a=%0d o=%0d x=%0d ws=%0d wx=%0d q=%p", c.arr, s, p,
+               a, o, x, ws, wx, b.c.q);
+      $stop;
+    end
+  endfunction
+endclass
+
 module t_constraint_global_subobj;
   B1 b1;
   SA2 a2;
@@ -228,6 +286,8 @@ module t_constraint_global_subobj;
   A7 a7;
   A8 a8;
   B8 b8;
+  A9 a9;
+  B9 b9;
   int prevx, prevy, p3;
   bit varyx, varyy, vary3;
 
@@ -371,6 +431,25 @@ module t_constraint_global_subobj;
         } != 1)
       $stop;
     if (b8.c.arr.size() != 2 || b8.c.arr[0] != 7 || b8.c.arr[1] != 8) $stop;
+
+    // Scenario 9: reductions of sub-objects' arrays.
+    a9 = new();
+    repeat (5) begin
+      if (a9.randomize() != 1) $stop;
+      a9.check();
+    end
+    a9.c.arr = '{3, 4, 5};
+    a9.c.arr.rand_mode(0);
+    if (a9.randomize() != 1) $stop;
+    if (a9.c.arr != '{3, 4, 5} || a9.s != 12) $stop;
+    a9.check();
+    b9 = new();
+    if (b9.randomize() with {
+          c.q.size() == 2;
+          c.q.sum() == 9;
+        } != 1)
+      $stop;
+    if (b9.c.q.size() != 2 || b9.c.q.sum() != 9) $stop;
 
     $write("*-* All Finished *-*\n");
     $finish;
