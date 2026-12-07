@@ -1065,6 +1065,18 @@ class ConstraintExprVisitor final : public VNVisitor {
         return newInitBlockp(taskp);
     }
 
+    // The dimension write_var registers varp with: its unpacked dimensions, or 1 for an
+    // unpacked struct, whose members it registers in turn
+    static uint32_t writeVarDimensions(AstVar* const varp) {
+        AstStructDType* const structp = VN_CAST(varp->dtypeSkipRefp(), StructDType);
+        if (structp && !structp->packed()) {
+            markStructConstrainedRandRecurse(structp);
+            return 1;
+        }
+        if (!varp->dtypeSkipRefp()->isNonPackedArray()) return 0;
+        return varp->dtypep()->dimensions(false).second;
+    }
+
     void createWriteVarForClassFields(AstClass* const elemClassp, const std::string& smtName,
                                       AstVar* const iterVarp, const bool isUnpackedClassRefArray,
                                       AstNodeModule* const classOrPackagep, AstVar* const varp,
@@ -1079,9 +1091,8 @@ class ConstraintExprVisitor final : public VNVisitor {
             for (AstNode* const mnodep : cp->memberspList()) {
                 AstVar* const memberVarp = VN_CAST(mnodep, Var);
                 if (!memberVarp || !memberVarp->rand().isRandomizable()) continue;
-                AstNodeDType* const memberDtp = memberVarp->dtypep()->skipRefp();
-                if (VN_IS(memberDtp, ClassRefDType) || memberDtp->isNonPackedArray()) continue;
-                const int memberWidth = memberDtp->width();
+                AstNodeDType* const elemDtp = SmtUtil::arrayElementDTypep(memberVarp->dtypep());
+                if (VN_IS(elemDtp, ClassRefDType)) continue;
 
                 AstVarRef* const arrayWrRefp = new AstVarRef{fl, varClassp, varp, VAccess::WRITE};
                 arrayWrRefp->classOrPackagep(classOrPackagep);
@@ -1096,12 +1107,13 @@ class ConstraintExprVisitor final : public VNVisitor {
                                          VCMethod::RANDOMIZER_WRITE_VAR};
                 writeVarp->dtypeSetVoid();
                 writeVarp->addPinsp(memberRefp);
-                writeVarp->addPinsp(
-                    new AstConst{fl, AstConst::Unsized64{}, static_cast<uint64_t>(memberWidth)});
+                writeVarp->addPinsp(new AstConst{fl, AstConst::Unsized64{},
+                                                 static_cast<uint64_t>(elemDtp->width())});
                 writeVarp->addPinsp(
                     new AstSFormatF{fl, smtName + "." + idxFmt + "." + memberVarp->name(), false,
                                     new AstVarRef{fl, iterVarp, VAccess::READ}});
-                writeVarp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, 0ULL});
+                writeVarp->addPinsp(
+                    new AstConst{fl, AstConst::Unsized64{}, writeVarDimensions(memberVarp)});
                 ifNonNullp->addThensp(SmtUtil::makeRegistrationStmts(writeVarp));
             }
         }
@@ -1199,15 +1211,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             initp->addStmtsp(new AstIf{varp->fileline(), condp, blockp});
             initp = blockp;
         }
-        uint32_t unpackedDims = 0;
-        if (varp->dtypeSkipRefp()->isNonPackedArray()) {
-            unpackedDims = varp->dtypep()->dimensions(false).second;
-        }
-        if (VN_IS(varp->dtypeSkipRefp(), StructDType)
-            && !VN_AS(varp->dtypeSkipRefp(), StructDType)->packed()) {
-            markStructConstrainedRandRecurse(varp->dtypeSkipRefp());
-            unpackedDims = 1;
-        }
+        const uint32_t unpackedDims = writeVarDimensions(varp);
         AstCMethodHard* const methodp = new AstCMethodHard{
             varp->fileline(),
             new AstVarRef{varp->fileline(), VN_AS(m_genp->user2p(), NodeModule), m_genp,

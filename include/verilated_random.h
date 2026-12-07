@@ -547,7 +547,7 @@ public:
     // Register user-defined struct variable by recursively writing members
     template <typename T>
     typename std::enable_if<VlIsCustomStruct<T>::value, void>::type
-    write_var(T& var, int width, const char* name, int dimension,
+    write_var(T& var, int width, const std::string& name, int dimension,
               std::uint32_t randmodeIdx = std::numeric_limits<std::uint32_t>::max()) {
         modifyMembers(var, var.memberIndices(), name, randmodeIdx);
     }
@@ -555,7 +555,7 @@ public:
     // Register queue of non-struct types
     template <typename T, size_t N_MaxSize>
     typename std::enable_if<!VlContainsCustomStruct<T>::value, void>::type
-    write_var(VlQueue<T, N_MaxSize>& var, int width, const char* name, int dimension,
+    write_var(VlQueue<T, N_MaxSize>& var, int width, const std::string& name, int dimension,
               std::uint32_t randmodeIdx = std::numeric_limits<std::uint32_t>::max()) {
         if (m_vars.find(name) == m_vars.end()) {
             m_vars[name] = std::make_shared<const VlRandomArrayVarTemplate<VlQueue<T, N_MaxSize>>>(
@@ -572,7 +572,7 @@ public:
     // Register queue of structs
     template <typename T, size_t N_MaxSize>
     typename std::enable_if<VlContainsCustomStruct<T>::value, void>::type
-    write_var(VlQueue<T, N_MaxSize>& var, int width, const char* name, int dimension,
+    write_var(VlQueue<T, N_MaxSize>& var, int width, const std::string& name, int dimension,
               std::uint32_t randmodeIdx = std::numeric_limits<std::uint32_t>::max()) {
         record_struct_arr(var, name, dimension, {}, {}, randmodeIdx);
     }
@@ -598,7 +598,7 @@ public:
     // Register unpacked array of structs
     template <typename T, std::size_t N_Depth>
     typename std::enable_if<VlContainsCustomStruct<T>::value, void>::type
-    write_var(VlUnpacked<T, N_Depth>& var, int /*width*/, const char* name, int dimension,
+    write_var(VlUnpacked<T, N_Depth>& var, int /*width*/, const std::string& name, int dimension,
               std::uint32_t randmodeIdx = std::numeric_limits<std::uint32_t>::max()) {
         record_struct_arr(var, name, dimension, {}, {}, randmodeIdx);
     }
@@ -606,7 +606,7 @@ public:
     // Register associative array of non-struct types
     template <typename T_Key, typename T_Value>
     typename std::enable_if<!VlContainsCustomStruct<T_Value>::value, void>::type
-    write_var(VlAssocArray<T_Key, T_Value>& var, int width, const char* name, int dimension,
+    write_var(VlAssocArray<T_Key, T_Value>& var, int width, const std::string& name, int dimension,
               std::uint32_t randmodeIdx = std::numeric_limits<std::uint32_t>::max()) {
         if (m_vars.find(name) == m_vars.end()) {
             std::vector<size_t> keyWidths;
@@ -626,7 +626,8 @@ public:
     // Register associative array of structs
     template <typename T_Key, typename T_Value>
     typename std::enable_if<VlContainsCustomStruct<T_Value>::value, void>::type
-    write_var(VlAssocArray<T_Key, T_Value>& var, int /*width*/, const char* name, int dimension,
+    write_var(VlAssocArray<T_Key, T_Value>& var, int /*width*/, const std::string& name,
+              int dimension,
               std::uint32_t randmodeIdx = std::numeric_limits<std::uint32_t>::max()) {
         record_struct_arr(var, name, dimension, {}, {}, randmodeIdx);
     }
