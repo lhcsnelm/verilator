@@ -1,6 +1,7 @@
 // DESCRIPTION: Verilator: Verilog Test module
 //
-// Constraints randomize() solves in process, without the solver.
+// Constraints randomize() solves in process, without the solver; also those naming elements
+// of an array whose size is solved first.
 //
 // This file ONLY is placed under the Creative Commons Public Domain.
 // SPDX-FileCopyrightText: 2026 Wilson Snyder
@@ -52,9 +53,20 @@ class Item;
   constraint c_soft {soft delay == 7;}
 endclass
 
+class Sized;
+  rand bit [7:0] values[];
+  constraint c_size {values.size() == 3;}
+  constraint c_values {
+    values[0] == 8'd0;
+    values[2] == 8'd15;
+    values[1] > values[2];
+  }
+endclass
+
 module t;
   initial begin
     Item item;
+    Sized sized;
     int ok;
     int sels;
     int sevens;
@@ -85,6 +97,15 @@ module t;
     ok = item.randomize() with {delay == -9;};
     `checkd(ok, 1);
     `checkd(item.delay, -9);
+    sized = new;
+    repeat (5) begin
+      ok = sized.randomize();
+      `checkd(ok, 1);
+      `checkd(sized.values.size(), 3);
+      `checkd(sized.values[0], 8'd0);
+      `checkd(sized.values[2], 8'd15);
+      `checkd(sized.values[1] > 8'd15, 1);
+    end
     $write("*-* All Finished *-*\n");
     $finish;
   end

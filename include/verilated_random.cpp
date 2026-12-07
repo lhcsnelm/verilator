@@ -701,7 +701,15 @@ private:
     const std::string* m_textp = nullptr;
     size_t m_pos = 0;
     std::unordered_map<std::string, int> m_varIndex;
+    // While constructing, the element width of each array, by name
+    const std::unordered_map<std::string, int>* m_arrayWidthsp = nullptr;
 
+    int addVar(const std::string& name, int width) {
+        m_varIndex.emplace(name, static_cast<int>(m_varNames.size()));
+        m_varNames.push_back(name);
+        m_varWidths.push_back(width);
+        return static_cast<int>(m_varNames.size()) - 1;
+    }
     void skipSpace() {
         while (m_pos < m_textp->size() && std::isspace((*m_textp)[m_pos])) ++m_pos;
     }
@@ -802,8 +810,14 @@ private:
             std::string name;
             if (!selectRest(name)) return -1;
             const auto it = m_varIndex.find(name);
-            if (it == m_varIndex.end()) return -1;
-            return add(VlNativeOp::VAR, m_varWidths[it->second], -1, -1, -1, it->second);
+            if (it != m_varIndex.end()) {
+                return add(VlNativeOp::VAR, m_varWidths[it->second], -1, -1, -1, it->second);
+            }
+            // An element the array does not have, as before its size is solved, is free, as in
+            // the solver's theory of arrays
+            const auto arrIt = m_arrayWidthsp->find(name.substr(0, name.find('[')));
+            if (arrIt == m_arrayWidthsp->end()) return -1;
+            return add(VlNativeOp::VAR, arrIt->second, -1, -1, -1, addVar(name, arrIt->second));
         } else if (head == "_") {  // Constant, as (_ bv5 8)
             const std::string value = token();
             const std::string bits = token();
@@ -964,12 +978,14 @@ public:
     // Constraints of the same text as in the program given, of the same variables, are copied
     // from it rather than parsed again
     VlNativeProgram(const std::vector<std::pair<std::string, int>>& vars,
+                    const std::unordered_map<std::string, int>& arrayWidths,
                     std::vector<std::string> constraints, size_t nhard,
                     const VlNativeProgram* fromp) {
-        for (const auto& var : vars) {
-            m_varIndex.emplace(var.first, static_cast<int>(m_varNames.size()));
-            m_varNames.push_back(var.first);
-            m_varWidths.push_back(var.second);
+        m_arrayWidthsp = &arrayWidths;
+        for (const auto& var : vars) addVar(var.first, var.second);
+        // The free elements it added, which its copied constraints may read
+        for (size_t v = vars.size(); fromp && v < fromp->m_varNames.size(); ++v) {
+            addVar(fromp->m_varNames[v], fromp->m_varWidths[v]);
         }
         for (size_t c = 0; c < constraints.size(); ++c) {
             const std::string& text = constraints[c];
@@ -1972,6 +1988,7 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
     std::vector<std::string> bases;  // Per variable, the variable or array it is of
     std::vector<void*> datas;  // Per variable, its storage
     std::vector<bool> frozen;  // Keeping its value, as with rand_mode off
+    std::unordered_map<std::string, int> arrayWidths;  // Per array, of its elements
     for (const auto& var : m_vars) {
         if (var.second->width() > 64) return nativeTrace("wide " + var.first);
         const bool isFrozen = isFrozenVar(var.first, *var.second);
@@ -1982,6 +1999,7 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
             frozen.push_back(isFrozen);
             continue;
         }
+        arrayWidths.emplace(var.first, var.second->width());
         for (int i = 0;; ++i) {
             const auto it = m_arr_vars.find(generateKey(var.first, i));
             if (it == m_arr_vars.end()) break;
@@ -2033,7 +2051,7 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
     } else {
         const auto lastIt = s_nativeLasts.find(layout);
         progp = std::make_shared<const VlNativeProgram>(
-            vars, std::move(constraints), nhard,
+            vars, arrayWidths, std::move(constraints), nhard,
             lastIt == s_nativeLasts.end() ? nullptr : lastIt->second.get());
         s_nativeCachedNodes += progp->m_nodes.size();
         if (s_nativeCachedNodes > NATIVE_CACHED_NODES) {
@@ -2046,6 +2064,13 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
     }
     const VlNativeProgram& prog = *progp;
     if (!prog.m_ok) return nativeTrace("unsupported term near: " + prog.m_failure);
+    // The free elements the constraints name, stored nowhere
+    for (size_t v = vars.size(); v < prog.m_varNames.size(); ++v) {
+        vars.emplace_back(prog.m_varNames[v], prog.m_varWidths[v]);
+        bases.push_back(prog.m_varNames[v].substr(0, prog.m_varNames[v].find('[')));
+        datas.push_back(nullptr);
+        frozen.push_back(false);
+    }
     const int nvars = static_cast<int>(vars.size());
 
     // Assignment order: solve-before layers, then narrower variables first
@@ -2662,7 +2687,7 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
         }
     }
     for (int v = 0; v < nvars; ++v) {
-        if (!frozen[v]) writeVarValueU64(datas[v], vars[v].second, varValues[v]);
+        if (!frozen[v] && datas[v]) writeVarValueU64(datas[v], vars[v].second, varValues[v]);
     }
     return true;
 }
