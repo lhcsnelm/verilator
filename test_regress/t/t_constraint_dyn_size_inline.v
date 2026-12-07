@@ -110,6 +110,10 @@ module t;
       `checkh(ok, 1)
       foreach (nc.m_ints[i]) `checkh(nc.m_ints[i] != 0, 1'b1)
       `checkh(nc.m_frozen[1], 2)
+      // A frozen array keeps its size
+      ok = nc.randomize() with { m_frozen.size() == 3; };
+      `checkh(ok, 0)
+      `checkh(nc.m_frozen.size(), 2)
       ok = sc.randomize() with { m_x == 1; };
       `checkh(ok, 1)
       `checkh(sc.m_arr.size(), 3)
