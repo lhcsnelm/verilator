@@ -3679,7 +3679,9 @@ VlSolverStatus VlRandomizer::solveDiversityPins(VlRNG& rngr, VlSolverSession& se
         os << " #b" << target << ")))\n";
     };
     for (size_t v = 0; v < vars.size(); ++v) {
-        for (int b = 0; b < vars[v]->totalWidth(); ++b) pins.push_back({vars[v], b, v, -1, -1});
+        for (int b = 0; b < vars[v]->totalWidth(); ++b) {
+            pins.push_back({vars[v], b, v, -1, -1, false});
+        }
     }
     if (records.size() < pins.size()) records.resize(pins.size());
     const auto drawVar = [&](size_t var) {
