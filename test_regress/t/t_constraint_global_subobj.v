@@ -153,6 +153,25 @@ class L6 extends B6;
   rand bit [4:0] l;
 endclass
 
+// Scenario 7 (global constraint owner with its own size and element constrained
+// array): the owner basic-randomizes before the last solve, which overrides it.
+class C7;
+  rand int x;
+endclass
+
+class A7;
+  rand C7 c;
+  rand int arr[];
+  constraint c_sub {c.x == 5;}
+  constraint c_arr {
+    arr.size() == 3;
+    foreach (arr[i]) arr[i] == i;
+  }
+  function new();
+    c = new();
+  endfunction
+endclass
+
 module t_constraint_global_subobj;
   B1 b1;
   SA2 a2;
@@ -164,6 +183,7 @@ module t_constraint_global_subobj;
   A5 a5_copy;
   B6 b6;
   L6 l6;
+  A7 a7;
   int prevx, prevy, p3;
   bit varyx, varyy, vary3;
 
@@ -267,6 +287,16 @@ module t_constraint_global_subobj;
       if (b6.randomize() != 1) $stop;
       if (!(b6.c.x inside {[100 : 119]}) || !(b6.st.a inside {[20 : 29]})) begin
         $display("ERROR: inherited constraint not applied: %0d %0d", b6.c.x, b6.st.a);
+        $stop;
+      end
+    end
+
+    // Scenario 7: owner with a global constraint AND its own two-solve array.
+    a7 = new();
+    repeat (5) begin
+      if (a7.randomize() != 1) $stop;
+      if (a7.c.x != 5 || a7.arr.size() != 3 || a7.arr[0] != 0 || a7.arr[2] != 2) begin
+        $display("ERROR: a7 c.x=%0d arr=%p", a7.c.x, a7.arr);
         $stop;
       end
     end

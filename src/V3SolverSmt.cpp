@@ -4186,15 +4186,6 @@ class SolverSmtLowering final : public V3SolverLowering {
         randomizep->addDeclsp(varp);
         return varp;
     }
-    // Solve into a new variable, which is returned read
-    static AstNodeExpr* newSolveOkp(AstFunc* const randomizep, AstVar* const genp,
-                                    const char* const name) {
-        FileLine* const fl = randomizep->fileline();
-        AstVar* const okVarp = newOkVarp(randomizep, name);
-        randomizep->addStmtsp(
-            new AstAssign{fl, new AstVarRef{fl, okVarp, VAccess::WRITE}, newSolverCallp(genp)});
-        return new AstVarRef{fl, okVarp, VAccess::READ};
-    }
     static AstCExpr* newSolverCallp(AstVar* const genp) {
         AstCExpr* const callp = new AstCExpr{genp->fileline()};
         callp->dtypeSetBit();
@@ -4538,8 +4529,10 @@ public:
                 }
                 addConstraintRebuild(randomizep, genp, genp, sizeArrayVars,
                                      (new AstTaskRef{fl, setupAllTaskp})->makeStmt());
+                // The last solve is in the returned value, as is a single one, so a class
+                // basic-randomizing before solving (V3Randomize) does so after the setups
                 beginValp = new AstAnd{fl, new AstVarRef{fl, sizeOkVarp, VAccess::READ},
-                                       newSolveOkp(randomizep, genp, "__Vfinal_ok")};
+                                       newSolverCallp(genp)};
                 if (!innerSized.empty()) {
                     // The elements' sizes are solved now, so the elements are once resized
                     AstVar* const innerOkVarp = newOkVarp(randomizep, "__Vinner_ok");
@@ -4555,11 +4548,12 @@ public:
                     }
                     addConstraintRebuild(randomizep, genp, genp, sizeArrayVars,
                                          (new AstTaskRef{fl, setupAllTaskp})->makeStmt());
-                    beginValp = new AstAnd{fl, new AstVarRef{fl, innerOkVarp, VAccess::READ},
-                                           newSolveOkp(randomizep, genp, "__Vinner_final_ok")};
+                    // Read by the setups only
                     for (const InnerSized& inner : innerSized) {
                         randomizep->addStmtsp(newSetResizedp(fl, inner, false));
                     }
+                    beginValp = new AstAnd{fl, new AstVarRef{fl, innerOkVarp, VAccess::READ},
+                                           newSolverCallp(genp)};
                 }
             } else {
                 beginValp = newSolverCallp(genp);
