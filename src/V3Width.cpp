@@ -2402,10 +2402,16 @@ class WidthVisitor final : public VNVisitor {
         }
     }
     void visit(AstUnbounded* nodep) override {
+        if (VN_IS(nodep->backp(), InsideRange)) {
+            // As a range bound, the least or greatest value of the type compared (IEEE 1800-2023
+            // 11.4.13), so it takes that type, and before that is known widens nothing
+            AstNodeDType* const expDTypep = m_vup->dtypeNullp();
+            nodep->dtypep(expDTypep ? expDTypep : nodep->findBitDType(32, 1, VSigning::SIGNED));
+            return;
+        }
         nodep->dtypeSetInt();  // Used in int context
         if (VN_IS(nodep->backp(), IsUnbounded)) return;  // Ok, leave
         if (VN_IS(nodep->backp(), BracketArrayDType)) return;  // Ok, leave
-        if (VN_IS(nodep->backp(), InsideRange)) return;  // Ok, leave
         if (const auto* const varp = VN_CAST(nodep->backp(), Var)) {
             if (varp->isParam()) return;  // Ok, leave
         }
