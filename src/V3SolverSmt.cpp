@@ -949,6 +949,18 @@ class ConstraintExprVisitor final : public VNVisitor {
         return nullptr;
     }
 
+    // The dimension write_var registers varp with: its unpacked dimensions, or 1 for an
+    // unpacked struct, whose members it registers in turn
+    static uint32_t writeVarDimensions(AstVar* const varp) {
+        AstStructDType* const structp = VN_CAST(varp->dtypeSkipRefp(), StructDType);
+        if (structp && !structp->packed()) {
+            markStructConstrainedRandRecurse(structp);
+            return 1;
+        }
+        if (!varp->dtypeSkipRefp()->isNonPackedArray()) return 0;
+        return varp->dtypep()->dimensions(false).second;
+    }
+
     void createWriteVarForClassFields(AstClass* const elemClassp, const std::string& smtName,
                                       AstVar* const iterVarp, const bool isUnpackedClassRefArray,
                                       AstNodeModule* const classOrPackagep, AstVar* const varp,
@@ -963,9 +975,8 @@ class ConstraintExprVisitor final : public VNVisitor {
             for (AstNode* const mnodep : cp->memberspList()) {
                 AstVar* const memberVarp = VN_CAST(mnodep, Var);
                 if (!memberVarp || !memberVarp->rand().isRandomizable()) continue;
-                AstNodeDType* const memberDtp = memberVarp->dtypep()->skipRefp();
-                if (VN_IS(memberDtp, ClassRefDType) || memberDtp->isNonPackedArray()) continue;
-                const int memberWidth = memberDtp->width();
+                AstNodeDType* const elemDtp = SmtUtil::arrayElementDTypep(memberVarp->dtypep());
+                if (VN_IS(elemDtp, ClassRefDType)) continue;
 
                 AstVarRef* const arrayWrRefp = new AstVarRef{fl, varClassp, varp, VAccess::WRITE};
                 arrayWrRefp->classOrPackagep(classOrPackagep);
@@ -980,12 +991,13 @@ class ConstraintExprVisitor final : public VNVisitor {
                                          VCMethod::RANDOMIZER_WRITE_VAR};
                 writeVarp->dtypeSetVoid();
                 writeVarp->addPinsp(memberRefp);
-                writeVarp->addPinsp(
-                    new AstConst{fl, AstConst::Unsized64{}, static_cast<uint64_t>(memberWidth)});
+                writeVarp->addPinsp(new AstConst{fl, AstConst::Unsized64{},
+                                                 static_cast<uint64_t>(elemDtp->width())});
                 writeVarp->addPinsp(
                     new AstSFormatF{fl, smtName + "." + idxFmt + "." + memberVarp->name(), false,
                                     new AstVarRef{fl, iterVarp, VAccess::READ}});
-                writeVarp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, 0ULL});
+                writeVarp->addPinsp(
+                    new AstConst{fl, AstConst::Unsized64{}, writeVarDimensions(memberVarp)});
                 ifNonNullp->addThensp(writeVarp->makeStmt());
             }
         }
@@ -1081,15 +1093,7 @@ class ConstraintExprVisitor final : public VNVisitor {
                                const RandomizeMode randMode, AstMemberRef* const memberRefp,
                                const std::string& smtName, AstNodeModule* const classOrPackagep,
                                AstNodeModule* const classp, AstBegin* const initp) {
-        uint32_t unpackedDims = 0;
-        if (varp->dtypeSkipRefp()->isNonPackedArray()) {
-            unpackedDims = varp->dtypep()->dimensions(false).second;
-        }
-        if (VN_IS(varp->dtypeSkipRefp(), StructDType)
-            && !VN_AS(varp->dtypeSkipRefp(), StructDType)->packed()) {
-            markStructConstrainedRandRecurse(varp->dtypeSkipRefp());
-            unpackedDims = 1;
-        }
+        const uint32_t unpackedDims = writeVarDimensions(varp);
         AstCMethodHard* const methodp = new AstCMethodHard{
             varp->fileline(),
             new AstVarRef{varp->fileline(), VN_AS(m_genp->user2p(), NodeModule), m_genp,
@@ -1886,16 +1890,15 @@ class ConstraintExprVisitor final : public VNVisitor {
             iterateChildren(nodep);
         }
         FileLine* const fl = nodep->fileline();
-        AstSFormatF* newp = nullptr;
         const AstSFormatF* const frompFmtp = VN_AS(nodep->fromp(), SFormatF);
+        // The member's name extends the struct's, formatted from the same arguments
+        AstSFormatF* const newp = new AstSFormatF{
+            fl, frompFmtp->name() + "." + nodep->name(), false,
+            frompFmtp->exprsp() ? frompFmtp->exprsp()->cloneTreePure(true) : nullptr};
         if (frompFmtp->name().rfind("%s.%s", 0) == 0) {
             // Array element name, possibly already extended by an outer struct member
-            newp = new AstSFormatF{fl, frompFmtp->name() + "." + nodep->name(), false,
-                                   frompFmtp->exprsp()->cloneTreePure(true)};
             if (newp->exprsp()->nextp()->name().rfind("#x", 0) == 0)
                 newp->exprsp()->nextp()->name("%x");  //  for #x%x to %x
-        } else {
-            newp = new AstSFormatF{fl, frompFmtp->name() + "." + nodep->name(), false, nullptr};
         }
         nodep->replaceWith(newp);
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
