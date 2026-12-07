@@ -172,6 +172,48 @@ class A7;
   endfunction
 endclass
 
+// Scenario 8 (sizes of sub-objects' arrays): sized by the owner, by an inline constraint
+// or by the sub-object's own class, an array is resized before its elements are solved,
+// and keeps its size while its rand_mode is off.
+class C8;
+  rand int arr[];
+  rand int q[$];
+endclass
+
+class D8;
+  rand int arr[];
+  constraint c_arr {
+    arr.size() == 3;
+    foreach (arr[i]) arr[i] == i + 2;
+  }
+endclass
+
+class A8;
+  rand C8 a;
+  rand C8 b;
+  rand D8 d;
+  rand int n;
+  constraint c_size {
+    a.arr.size() == 2;
+    foreach (a.arr[i]) a.arr[i] == i + 7;
+    b.arr.size() == 4;
+    n inside {[1 : 5]};
+    b.q.size() == n;
+  }
+  function new();
+    a = new();
+    b = new();
+    d = new();
+  endfunction
+endclass
+
+class B8;
+  rand C8 c;
+  function new();
+    c = new();
+  endfunction
+endclass
+
 module t_constraint_global_subobj;
   B1 b1;
   SA2 a2;
@@ -184,6 +226,8 @@ module t_constraint_global_subobj;
   B6 b6;
   L6 l6;
   A7 a7;
+  A8 a8;
+  B8 b8;
   int prevx, prevy, p3;
   bit varyx, varyy, vary3;
 
@@ -300,6 +344,33 @@ module t_constraint_global_subobj;
         $stop;
       end
     end
+
+    // Scenario 8: sizes of sub-objects' arrays.
+    a8 = new();
+    repeat (5) begin
+      if (a8.randomize() != 1) $stop;
+      if (a8.a.arr.size() != 2 || a8.a.arr[0] != 7 || a8.a.arr[1] != 8
+          || a8.b.arr.size() != 4 || a8.b.q.size() != a8.n || a8.d.arr.size() != 3
+          || a8.d.arr[0] != 2 || a8.d.arr[2] != 4) begin
+        $display("ERROR: a8 a.arr=%p b.arr=%p b.q=%p n=%0d d.arr=%p", a8.a.arr, a8.b.arr,
+                 a8.b.q, a8.n, a8.d.arr);
+        $stop;
+      end
+    end
+    a8.b.q = '{1, 2};
+    a8.b.q.rand_mode(0);
+    if (a8.randomize() != 1) $stop;
+    if (a8.n != 2 || a8.b.q.size() != 2) $stop;
+    a8.b.q = {};
+    if (a8.randomize() != 0) $stop;
+    if (a8.b.q.size() != 0) $stop;
+    b8 = new();
+    if (b8.randomize() with {
+          c.arr.size() == 2;
+          foreach (c.arr[i]) c.arr[i] == i + 7;
+        } != 1)
+      $stop;
+    if (b8.c.arr.size() != 2 || b8.c.arr[0] != 7 || b8.c.arr[1] != 8) $stop;
 
     $write("*-* All Finished *-*\n");
     $finish;
