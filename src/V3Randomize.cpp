@@ -2466,7 +2466,7 @@ class RandomizeVisitor final : public VNVisitor {
         // Both IS_RANDOMIZED and IS_RANDOMIZED_GLOBAL classes need full constraint support
         // IS_RANDOMIZED_GLOBAL classes can be randomized independently
         AstNodeExpr* const beginValp
-            = m_solverp->lowerClassRandomize(nodep, randomizep, randModeVarp);
+            = m_solverp->lowerClassRandomize(nodep, randomizep, randModeVarp, basicFirst);
 
         AstFunc* const basicRandomizep
             = V3Randomize::newRandomizeFunc(m_memberMap, nodep, BASIC_RANDOMIZE_FUNC_NAME);

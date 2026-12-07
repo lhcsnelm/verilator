@@ -31,6 +31,29 @@ endclass
 
 typedef bit [6:0] queue_t[$];
 
+typedef enum bit [3:0] {
+  E_A = 1,
+  E_B = 5,
+  E_C = 9
+} enum_t;
+
+class NoConstraints;
+  rand enum_t m_enums[];
+  rand int m_ints[];
+  rand int m_frozen[];
+endclass
+
+class SizedByClass;
+  rand int m_arr[];
+  rand int m_x;
+  constraint c_size { m_arr.size() == 3; }
+endclass
+
+class ElementsByClass;
+  rand int m_arr[];
+  constraint c_elems { foreach (m_arr[i]) m_arr[i] > 5; }
+endclass
+
 class QueueSample;
   rand queue_t data;
   constraint extent { data.size() == 2; }
@@ -78,6 +101,36 @@ module t;
       `checkh(ok, 1)
       `checkh(obj.data.size(), 2)
       `checkh(obj.data[0], 7'(iteration + 17))
+    end
+
+    // Scenario 4: elements a resize adds to a new object are randomized
+    repeat (4) begin
+      automatic NoConstraints nc = new;
+      automatic SizedByClass sc = new;
+      automatic ElementsByClass ec = new;
+      nc.m_frozen = '{1, 2};
+      nc.m_frozen.rand_mode(0);
+      ok = nc.randomize() with {
+        m_enums.size() == 3;
+        m_ints.size() == 3;
+        m_frozen.size() == 2;
+      };
+      `checkh(ok, 1)
+      foreach (nc.m_enums[i]) `checkh(nc.m_enums[i] inside {E_A, E_B, E_C}, 1'b1)
+      foreach (nc.m_ints[i]) `checkh(nc.m_ints[i] != 0, 1'b1)
+      `checkh(nc.m_frozen[1], 2)
+      // A frozen array keeps its size
+      ok = nc.randomize() with { m_frozen.size() == 3; };
+      `checkh(ok, 0)
+      `checkh(nc.m_frozen.size(), 2)
+      ok = sc.randomize() with { m_x == 1; };
+      `checkh(ok, 1)
+      `checkh(sc.m_arr.size(), 3)
+      foreach (sc.m_arr[i]) `checkh(sc.m_arr[i] != 0, 1'b1)
+      ok = ec.randomize() with { m_arr.size() == 3; };
+      `checkh(ok, 1)
+      `checkh(ec.m_arr.size(), 3)
+      foreach (ec.m_arr[i]) `checkh(ec.m_arr[i] > 5, 1'b1)
     end
 
     $write("*-* All Finished *-*\n");

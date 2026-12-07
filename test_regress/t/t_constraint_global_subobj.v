@@ -67,8 +67,8 @@ class M3;
 endclass
 
 // Scenario 4 (global constraint owner with its own size-constrained array): the
-// owner basic-randomizes first, the solver overrides last, and the size-only
-// resize fallback still resizes from the solver-determined size.
+// sizes are solved first, so the owner basic-randomizes the resized array before
+// the last solve overrides what it constrains.
 class C4;
   rand int x;
 endclass
@@ -369,6 +369,7 @@ module t_constraint_global_subobj;
       $display("ERROR: a4.arr.size() should be 4, got %0d", a4.arr.size());
       $stop;
     end
+    foreach (a4.arr[i]) if (a4.arr[i] == 0) $stop;  // Elements random
 
     // Scenario 5: sub-objects replaced after a randomize().
     a5 = new();
