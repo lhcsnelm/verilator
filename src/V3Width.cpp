@@ -4612,6 +4612,24 @@ class WidthVisitor final : public VNVisitor {
         //  x dist {a :/ p, b :/ q} --> (p > 0 && x == a) || (q > 0 && x == b)
         // (only outside constraints; inside constraints V3Randomize handles weighted selection)
         userIterateAndNext(nodep->exprp(), WidthVP{CONTEXT_DET, PRELIM}.p());
+        // A '$' range bound is the least or greatest value of the expression's type
+        if (nodep->exprp()->dtypep()->skipRefp()->isIntegralOrPacked()) {
+            for (AstDistItem* const itemp : nodep->itemspList()) {
+                AstInsideRange* const irangep = VN_CAST(itemp->rangep(), InsideRange);
+                if (!irangep) continue;
+                for (AstNodeExpr* const boundp : {irangep->lhsp(), irangep->rhsp()}) {
+                    if (!VN_IS(boundp, Unbounded)) continue;
+                    const bool greatest = boundp == irangep->rhsp();
+                    const int width = nodep->exprp()->width();
+                    V3Number num{boundp, width, 0};
+                    if (greatest) num.setAllBits1();
+                    if (nodep->exprp()->isSigned()) num.setBit(width - 1, greatest ? 0 : 1);
+                    num.isSigned(nodep->exprp()->isSigned());
+                    boundp->replaceWith(new AstConst{boundp->fileline(), num});
+                    VL_DO_DANGLING(pushDeletep(boundp), boundp);
+                }
+            }
+        }
         for (AstNode* const itemp : nodep->itemspList()) {
             VL_DO_DANGLING(userIterate(itemp, WidthVP{CONTEXT_DET, PRELIM}.p()), itemp);
         }
