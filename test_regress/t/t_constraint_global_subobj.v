@@ -67,8 +67,8 @@ class M3;
 endclass
 
 // Scenario 4 (global constraint owner with its own size-constrained array): the
-// owner basic-randomizes first, the solver overrides last, and the size-only
-// resize fallback still resizes from the solver-determined size.
+// sizes are solved first, so the owner basic-randomizes the resized array before
+// the last solve overrides what it constrains.
 class C4;
   rand int x;
 endclass

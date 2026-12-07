@@ -123,9 +123,10 @@ public:
 
     // Per site
     // Class randomize(): add the solver setup to randomizep, and return the
-    // solver result (also when the class has no constraints)
+    // solver result (also when the class has no constraints). basicFirst: the
+    // front end calls __VBasicRand before evaluating that result, not after.
     virtual AstNodeExpr* lowerClassRandomize(AstClass* classp, AstFunc* randomizep,
-                                             AstVar* randModeVarp)
+                                             AstVar* randModeVarp, bool basicFirst)
         = 0;
     // Class randomize(): add statements that must follow the solver result,
     // after the front end has emitted the assignment that evaluates it
