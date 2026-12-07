@@ -3,6 +3,7 @@
 // The size of an array of a rand sub-object, constrained by the owner, by an inline
 // constraint or by the sub-object's own class, is solved before the array's elements, which
 // are solved once it is resized; the array keeps its size while its rand_mode is off.
+// Reductions of such arrays, with and without 'with', through one or two handles.
 //
 // This file ONLY is placed under the Creative Commons Public Domain.
 // SPDX-FileCopyrightText: 2026 Wilson Snyder
@@ -52,10 +53,71 @@ class Holder;
   endfunction
 endclass
 
+class Bits;
+  rand bit [3:0] arr[];
+  rand bit [4:0] q[$];
+endclass
+
+class BitsHolder;
+  rand Bits c;
+  function new();
+    c = new;
+  endfunction
+endclass
+
+class Reducer;
+  rand Bits c;
+  rand BitsHolder b;
+  rand bit [3:0] s, p, a, o, x, ws, wx;
+  rand bit [4:0] qs;
+  constraint c_red {
+    foreach (c.arr[i]) c.arr[i] > 2;
+    s == c.arr.sum();
+    p == c.arr.product();
+    a == c.arr.and();
+    o == c.arr.or();
+    x == c.arr.xor();
+    ws == c.arr.sum() with (4'(item + 1));
+    wx == c.arr.xor() with (item ^ 4'(item.index));
+    b.c.q.size() == 3;
+    qs == b.c.q.sum() with (item);
+    qs == 20;
+  }
+  function new();
+    c = new;
+    c.arr = new[3];
+    b = new;
+  endfunction
+  function void check();
+    bit [3:0] es = 0, ep = 1, ea = '1, eo = 0, ex = 0, ews = 0, ewx = 0;
+    foreach (c.arr[i]) begin
+      `checkd(c.arr[i] > 2, 1);
+      es += c.arr[i];
+      ep *= c.arr[i];
+      ea &= c.arr[i];
+      eo |= c.arr[i];
+      ex ^= c.arr[i];
+      ews += 4'(c.arr[i] + 1);
+      ewx ^= c.arr[i] ^ 4'(i);
+    end
+    `checkd(s, es);
+    `checkd(p, ep);
+    `checkd(a, ea);
+    `checkd(o, eo);
+    `checkd(x, ex);
+    `checkd(ws, ews);
+    `checkd(wx, ewx);
+    `checkd(b.c.q.size(), 3);
+    `checkd(b.c.q.sum(), 20);
+  endfunction
+endclass
+
 module t;
   initial begin
     automatic Owner o = new;
     automatic Holder h = new;
+    automatic Reducer r = new;
+    automatic BitsHolder bh = new;
     int randomize_result;
     repeat (5) begin
       randomize_result = o.randomize();
@@ -87,6 +149,25 @@ module t;
     `checkd(h.c.arr.size(), 2);
     `checkd(h.c.arr[0], 7);
     `checkd(h.c.arr[1], 8);
+    repeat (5) begin
+      randomize_result = r.randomize();
+      `checkd(randomize_result, 1);
+      r.check();
+    end
+    r.c.arr = '{3, 4, 5};
+    r.c.arr.rand_mode(0);
+    randomize_result = r.randomize();
+    `checkd(randomize_result, 1);
+    `checkd(r.c.arr == '{3, 4, 5}, 1);
+    `checkd(r.s, 12);
+    r.check();
+    randomize_result = bh.randomize() with {
+      c.q.size() == 2;
+      c.q.sum() == 9;
+    };
+    `checkd(randomize_result, 1);
+    `checkd(bh.c.q.size(), 2);
+    `checkd(bh.c.q.sum(), 9);
     $write("*-* All Finished *-*\n");
     $finish;
   end
