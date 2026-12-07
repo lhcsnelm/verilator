@@ -9,6 +9,8 @@ module t;
 
   initial begin
     int value;
+    bit [7:0] v8;
+    bit [63:0] v64;
 
     // Test [$:100] - should match minimum to 100
     value = 50;
@@ -59,6 +61,20 @@ module t;
     cnt = 0;
     if (!(cnt_byte() inside {[8'h00 : 8'hff]})) $stop;
     if (cnt != 1) $stop;
+
+    // '$' is the least or greatest value of the expression's type, as wide as it
+    v8 = 8'hf0;
+    if (!(v8 inside {[8'h80 : $]})) $stop;
+    if (v8 inside {[$ : 20]}) $stop;  // Should NOT match
+    v8 = 8'd5;
+    if (!(v8 inside {[$ : 20]})) $stop;
+    case (v8) inside
+      [$ : 20]: ;
+      default: $stop;
+    endcase
+    v64 = 64'h9000_0000_0000_0000;
+    if (!(v64 inside {[64'h8000_0000_0000_0000 : $]})) $stop;
+    if (v64 inside {[$ : 64'h8000_0000_0000_0000]}) $stop;  // Should NOT match
 
     // Test with increment
     value = 49;
