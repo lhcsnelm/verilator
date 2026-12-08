@@ -1987,6 +1987,23 @@ class ConstraintExprVisitor final : public VNVisitor {
         // Fall back to "(ite cond then else)"
         visit(static_cast<AstNodeTriop*>(nodep));
     }
+    void visit(AstLogIf* nodep) override {
+        if (editFormat(nodep)) return;
+        if (!nodep->lhsp()->user1()) {
+            // A condition on state is decided at setup, so the solver is not given an
+            // implication not in force, which may name members of a null object
+            FileLine* const fl = nodep->fileline();
+            AstCond* const condp
+                = new AstCond{fl, nodep->lhsp()->unlinkFrBack(), nodep->rhsp()->unlinkFrBack(),
+                              new AstConst{fl, AstConst::BitTrue{}}};
+            condp->user1(true);
+            nodep->replaceWith(condp);
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            visit(condp);
+            return;
+        }
+        visit(static_cast<AstNodeBiop*>(nodep));
+    }
     void visit(AstReplicate* nodep) override {
         // Biop, but RHS is harmful
         if (editFormat(nodep)) return;

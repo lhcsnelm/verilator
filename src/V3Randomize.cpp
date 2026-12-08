@@ -322,6 +322,14 @@ class RandomizeMarkVisitor final : public VNVisitor {
         ActiveSet visited;
         return !hierarchyReaches(m_constraintClassp, declClassp, visited);
     }
+    // True for a comparison of class handles, as with null: it is decided before solving, as
+    // randomize() changes the members of objects, not the handles to them
+    static bool isHandleCompare(const AstNodeExpr* nodep) {
+        if (!VN_IS(nodep, Eq) && !VN_IS(nodep, Neq)) return false;
+        const AstNodeBiop* const cmpp = VN_AS(nodep, NodeBiop);
+        return VN_IS(cmpp->lhsp()->dtypep()->skipRefp(), ClassRefDType)
+               || VN_IS(cmpp->rhsp()->dtypep()->skipRefp(), ClassRefDType);
+    }
     void markMembers(const AstClass* nodep) {
         for (const AstClass* classp = nodep; classp;
              classp = classp->extendsp() ? classp->extendsp()->classp() : nullptr) {
@@ -893,7 +901,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
     void visit(AstNodeExpr* nodep) override {
         iterateChildrenConst(nodep);
         if (!m_constraintExprGenp && !m_inStdWith) return;
-        nodep->user1(anyOpRandDependent(nodep));
+        nodep->user1(!isHandleCompare(nodep) && anyOpRandDependent(nodep));
     }
     void visit(AstArg* nodep) override {
         iterateChildrenConst(nodep);
