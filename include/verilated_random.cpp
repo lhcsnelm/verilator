@@ -2035,12 +2035,16 @@ bool VlRandomizer::nextNative(VlRNG& rngr) {
     const size_t nhard = constraints.size();
     constraints.insert(constraints.end(), m_softConstraints.begin(), m_softConstraints.end());
     size_t key = std::hash<size_t>{}(nhard);
-    const auto mix = [&key](const std::string& str) {
-        key ^= std::hash<std::string>{}(str) + 0x9e3779b97f4a7c15ULL + (key << 6) + (key >> 2);
-    };
+    const auto mixNum
+        = [&key](size_t num) { key ^= num + 0x9e3779b97f4a7c15ULL + (key << 6) + (key >> 2); };
+    const auto mix = [&](const std::string& str) { mixNum(std::hash<std::string>{}(str)); };
     for (const auto& var : vars) mix(var.first + ':' + std::to_string(var.second));
     mix(std::to_string(m_softConstraints.size()));
-    const size_t layout = key;  // Of the variables and how many constraints, alike across calls
+    // Where the hard constraints were written, so classes alike in the rest share no records
+    for (const ConstraintLine& line : m_constraints_line) {
+        mixNum(std::hash<const char*>{}(line.m_filename) ^ line.m_linenum);
+    }
+    const size_t layout = key;  // Of the variables and constraints, alike across calls
     for (const std::string& constraint : constraints) mix(constraint);
     // State values in the text, as dist picks are, can make each call's set a new one, which
     // then takes what has not changed from the last one of the layout
