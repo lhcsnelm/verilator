@@ -193,6 +193,19 @@ public:
         }
         return condp;
     }
+    // The bit set while a randomize() with solves the size it resizes array arrVarp to, telling
+    // the constraints to leave out the array's reductions, which see its old elements
+    static AstVar* getCreateResizingVarp(VMemberMap& memberMap, AstVar* const arrVarp) {
+        AstClass* const classp = VN_AS(arrVarp->user2p(), Class);
+        const std::string name = "__V" + arrVarp->name() + "_resizing";
+        if (AstVar* const varp = VN_CAST(memberMap.findMember(classp, name), Var)) return varp;
+        AstVar* const varp
+            = new AstVar{arrVarp->fileline(), VVarType::MEMBER, name, arrVarp->findBitDType()};
+        classp->addMembersp(varp);
+        memberMap.insert(classp, varp);
+        varp->user2p(classp);
+        return varp;
+    }
     // Constraint items are lowered in place, so while lowered they are held in the declarations
     // of a temporary block. When lowered to statements, the block stands where these go.
     static AstBegin* newItemsHolderp(FileLine* fl, AstNode* itemsp) {
@@ -459,36 +472,68 @@ class ConstraintExprVisitor final : public VNVisitor {
         sizeRefp->dtypeFrom(sizeVarp);
         return sizeRefp;
     }
-    // A reduction is expanded over the array's current elements, so holds only where the
-    // solved size is the current one: a condition true once the array is resized to it, and
-    // false where sizes are solved, which the reduction must not constrain
-    AstNodeExpr* newCurrentSizeCondp(AstNodeExpr* const exprp) const {
+    // Where the size of array arrp is solved, that it is the array's current one
+    AstNodeExpr* newCurrentSizeEqp(AstNodeExpr* const arrp) const {
+        AstNodeExpr* const sizeRefp = newSolvedSizeRefp(arrp);
+        if (!sizeRefp) return nullptr;
+        FileLine* const fl = arrp->fileline();
+        AstCMethodHard* const currentp
+            = new AstCMethodHard{fl, arrp->cloneTree(false), VCMethod::DYN_SIZE};
+        currentp->dtypeFrom(sizeRefp);
+        sizeRefp->user1(true);
+        AstEq* const eqp = new AstEq{fl, currentp, sizeRefp};
+        eqp->user1(true);
+        return eqp;
+    }
+    // Otherwise, for a class's dynamic array or queue, that no randomize() with is solving
+    // the size it resizes the array to: a state value
+    AstNodeExpr* newNotResizingp(AstNodeExpr* const arrp) {
+        AstVarRef* const varRefp = VN_CAST(arrp, VarRef);
+        AstVar* const arrVarp = varRefp ? varRefp->varp() : VN_AS(arrp, MemberRef)->varp();
+        AstNodeDType* const dtypep = arrVarp->dtypep()->skipRefp();
+        if (!VN_IS(arrVarp->user2p(), Class)
+            || !(VN_IS(dtypep, DynArrayDType) || VN_IS(dtypep, QueueDType))) {
+            return nullptr;
+        }
+        AstVar* const bitVarp = SmtUtil::getCreateResizingVarp(m_memberMap, arrVarp);
+        FileLine* const fl = arrp->fileline();
+        if (varRefp) {
+            return new AstLogNot{fl, new AstVarRef{fl, VN_AS(bitVarp->user2p(), NodeModule),
+                                                   bitVarp, VAccess::READ}};
+        }
+        AstNodeExpr* const fromp = VN_AS(arrp, MemberRef)->fromp()->cloneTree(false);
+        for (AstNodeExpr* chainp = fromp; chainp;
+             chainp = VN_IS(chainp, MemberRef) ? VN_AS(chainp, MemberRef)->fromp() : nullptr) {
+            chainp->user1(false);
+        }
+        AstMemberRef* const bitRefp = new AstMemberRef{fl, fromp, bitVarp};
+        bitRefp->dtypeFrom(bitVarp);
+        return new AstLogNot{fl, bitRefp};
+    }
+    // A reduction is expanded over the array's current elements, so holds only where the array
+    // is not resized after this solve: where the solved size is the current one, a condition
+    // true once the array is resized to it, and false where sizes are solved, which the
+    // reduction must not constrain
+    AstNodeExpr* newCurrentSizeCondp(AstNodeExpr* const exprp) {
         AstNodeExpr* condp = nullptr;
-        std::set<std::string> sizeNames;  // Of the size variables compared
+        std::set<std::string> arrays;  // Paths of the arrays conditioned on
         exprp->foreach([&](AstCMethodHard* const methodp) {
             if (!isReduction(methodp) || !methodp->fromp()->user1()) return;
-            AstNodeExpr* const sizeRefp = newSolvedSizeRefp(methodp->fromp());
-            if (!sizeRefp) return;
-            const AstMemberRef* const sizeMemberRefp = VN_CAST(sizeRefp, MemberRef);
-            if (!sizeNames
-                     .insert(sizeMemberRefp ? SmtUtil::buildMemberPath(sizeMemberRefp)
-                                            : sizeRefp->name())
+            AstNodeExpr* const arrp = methodp->fromp();
+            const AstMemberRef* const arrRefp = VN_CAST(arrp, MemberRef);
+            if (!VN_IS(arrp, VarRef) && !SmtUtil::isHandleChain(arrp)) return;
+            if (!arrays.insert(arrRefp ? SmtUtil::buildMemberPath(arrRefp) : arrp->name())
                      .second) {
-                VL_DO_DANGLING(sizeRefp->deleteTree(), sizeRefp);
                 return;
             }
-            FileLine* const fl = methodp->fileline();
-            AstCMethodHard* const currentp
-                = new AstCMethodHard{fl, methodp->fromp()->cloneTree(false), VCMethod::DYN_SIZE};
-            currentp->dtypeFrom(sizeRefp);
-            sizeRefp->user1(true);
-            AstEq* const eqp = new AstEq{fl, currentp, sizeRefp};
-            eqp->user1(true);
+            AstNodeExpr* termp = newCurrentSizeEqp(arrp);
+            if (!termp) termp = newNotResizingp(arrp);
+            if (!termp) return;
             if (condp) {
-                condp = new AstLogAnd{fl, condp, eqp};
+                condp = new AstLogAnd{methodp->fileline(), condp, termp};
                 condp->user1(true);
             } else {
-                condp = eqp;
+                condp = termp;
             }
         });
         return condp;
@@ -4340,6 +4385,17 @@ class SolverSmtLowering final : public V3SolverLowering {
         }
         return stmtsp;
     }
+    // Set the resizing bit of the array arrRefp refers to, where no handle on the way is null
+    AstNodeStmt* newSetResizingp(AstNodeExpr* const arrRefp, const bool resizing) {
+        FileLine* const fl = arrRefp->fileline();
+        const AstMemberRef* const memberRefp = VN_CAST(arrRefp, MemberRef);
+        AstVar* const arrVarp = memberRefp ? memberRefp->varp() : VN_AS(arrRefp, VarRef)->varp();
+        AstVar* const bitVarp = SmtUtil::getCreateResizingVarp(m_memberMap, arrVarp);
+        AstNodeStmt* const setp = new AstAssign{fl, buildMemberRefExprp(arrRefp, bitVarp),
+                                                new AstConst{fl, AstConst::BitTrue{}, resizing}};
+        if (!memberRefp) return setp;
+        return new AstIf{fl, SmtUtil::newHandlesNotNullp(arrRefp), setp};
+    }
     static AstNodeStmt* newSetResizedp(FileLine* const fl, const InnerSized& inner,
                                        const bool resized) {
         return new AstAssign{fl, newMemberRefp(fl, inner.m_resizedp, VAccess::WRITE),
@@ -4646,11 +4702,12 @@ public:
         randomizeFuncp->addDeclsp(localGenp);
 
         // Copy (derive) class constraints if present
+        AstNodeStmt* classSetupp = nullptr;
         if (classGenp) {
             AstTask* const constrSetupFuncp
                 = SmtUtil::getCreateConstraintSetupFunc(classp, m_memberMap);
-            AstTaskRef* const callp = new AstTaskRef{nodep->fileline(), constrSetupFuncp};
-            randomizeFuncp->addStmtsp(callp->makeStmt());
+            classSetupp = (new AstTaskRef{nodep->fileline(), constrSetupFuncp})->makeStmt();
+            randomizeFuncp->addStmtsp(classSetupp);
             randomizeFuncp->addStmtsp(new AstAssign{
                 nodep->fileline(), new AstVarRef{nodep->fileline(), localGenp, VAccess::WRITE},
                 new AstVarRef{nodep->fileline(), VN_AS(classGenp->user2p(), NodeModule), classGenp,
@@ -4686,6 +4743,8 @@ public:
             resizeStmtsp = (new AstTaskRef{nodep->fileline(), resizeAllTaskp})->makeStmt();
         }
         HandleSizeRefs handleSizeRefs;  // Of the arrays reached through handles sized here
+        AstNodeStmt* resizingsp = nullptr;  // Setting the resizing bits of the arrays sized here
+        AstNodeStmt* resizedsp = nullptr;  // Clearing them
         // Arrays whose elements are solved once resized: those sized here, and those the
         // constraints name elements of (ConstraintExprVisitor, collectSizeConstrainedArrays)
         VInsertionSet<AstVar*> allSizeArrays;
@@ -4753,11 +4812,25 @@ public:
                         = new AstCMethodHard{fl, resizeVarRefp, VCMethod::DYN_RESIZE, sizeExprp};
                     resizep->dtypep(methodp->findVoidDType());
                     resizeStmtsp = AstNode::addNext(resizeStmtsp, new AstStmtExpr{fl, resizep});
+                    if (classSetupp) {
+                        resizingsp
+                            = AstNode::addNext(resizingsp, newSetResizingp(rootExprp, true));
+                        resizedsp = AstNode::addNext(resizedsp, newSetResizingp(rootExprp, false));
+                    }
                 }
                 AstNodeExpr* const sizeNodeExprp = buildMemberRefExprp(rootExprp, sizeVarp);
                 methodp->replaceWith(sizeNodeExprp);
                 VL_DO_DANGLING(methodp->deleteTree(), methodp);
             }
+        }
+        if (classSetupp) {
+            for (const auto& nameRef : handleSizeRefs) {
+                resizingsp = AstNode::addNext(resizingsp, newSetResizingp(nameRef.second, true));
+                resizedsp = AstNode::addNext(resizedsp, newSetResizingp(nameRef.second, false));
+            }
+            // The class's constraints leave out the reductions of these arrays in the solve
+            // of their sizes
+            if (resizingsp) classSetupp->addHereThisAsNext(resizingsp);
         }
 
         // A pristine copy of the with-block's own constraint tree, taken before any
@@ -4804,6 +4877,7 @@ public:
                     = new AstIf{fl, new AstVarRef{fl, sizeOkVarp, VAccess::READ}, resizeStmtsp};
                 randomizeFuncp->addStmtsp(ifp);
             }
+            if (resizedsp) randomizeFuncp->addStmtsp(resizedsp);
 
             // Clear this call's constraints, then rebuild them fresh against the
             // resized arrays: the class's own constraints (re-copied from a freshly
