@@ -338,14 +338,9 @@ class RandomizeMarkVisitor final : public VNVisitor {
                 if (!varp) continue;
                 // If member is randomizable and of class type, mark its class
                 if (varp->rand().isRandomizable()) {
-                    const AstNodeDType* const varDtypep = varp->dtypep()->skipRefp();
-                    const AstClassRefDType* classRefp = VN_CAST(varDtypep, ClassRefDType);
-                    if (!classRefp) {
-                        const AstNodeDType* subDTypep = varDtypep->subDTypep();
-                        if (subDTypep) subDTypep = subDTypep->skipRefp();
-                        classRefp = VN_CAST(subDTypep, ClassRefDType);
-                    }
-                    if (classRefp) {
+                    const AstNodeDType* dtypep = varp->dtypep()->skipRefp();
+                    while (dtypep->isNonPackedArray()) dtypep = dtypep->subDTypep()->skipRefp();
+                    if (const AstClassRefDType* const classRefp = VN_CAST(dtypep, ClassRefDType)) {
                         AstClass* const rclassp = classRefp->classp();
                         if (!rclassp->user1()) {
                             rclassp->user1(IS_RANDOMIZED_GLOBAL);
@@ -486,18 +481,29 @@ class RandomizeMarkVisitor final : public VNVisitor {
         VL_DO_DANGLING(objp->deleteTree(), objp);
     }
 
+    // The class of the objects of array dtypep, of any dimensions a constraint foreach iterates
+    static AstClass* objectArrayClassp(const AstNodeDType* dtypep) {
+        if (!VN_IS(dtypep, UnpackArrayDType) && !VN_IS(dtypep, DynArrayDType)
+            && !VN_IS(dtypep, QueueDType) && !VN_IS(dtypep, AssocArrayDType)) {
+            return nullptr;
+        }
+        const AstNodeDType* const subDtypep = dtypep->subDTypep()->skipRefp();
+        const AstClassRefDType* const classRefp = VN_CAST(subDtypep, ClassRefDType);
+        return classRefp ? classRefp->classp() : objectArrayClassp(subDtypep);
+    }
     // True if a constraint of classp, or the with clause withp of its randomize(), references a
     // member of an element of the array arrVarp
     static bool constrainsElements(const AstClass* classp, const AstWith* withp,
                                    const AstVar* arrVarp) {
         const auto isElementMember = [&](const AstMemberRef* refp) {
-            const AstNodeSel* const selp = VN_CAST(refp->fromp(), NodeSel);
-            if (!selp) return false;
+            const AstNodeExpr* arrp = refp->fromp();
+            if (!VN_IS(arrp, NodeSel)) return false;
+            while (const AstNodeSel* const selp = VN_CAST(arrp, NodeSel)) arrp = selp->fromp();
             // In the with clause of obj.randomize(), the array is a member of obj
-            if (const AstMemberRef* const arrRefp = VN_CAST(selp->fromp(), MemberRef)) {
+            if (const AstMemberRef* const arrRefp = VN_CAST(arrp, MemberRef)) {
                 return arrRefp->varp() == arrVarp;
             }
-            const AstVarRef* const arrRefp = VN_CAST(selp->fromp(), VarRef);
+            const AstVarRef* const arrRefp = VN_CAST(arrp, VarRef);
             return arrRefp && arrRefp->varp() == arrVarp;
         };
         return (withp && withp->exists(isElementMember))
@@ -507,30 +513,37 @@ class RandomizeMarkVisitor final : public VNVisitor {
     }
     // Clone the constraints of the objects in the rand array arrVarp into targetClassp, whose
     // solver solves the objects' members, so their own randomize() is not called
-    void cloneElementConstraints(AstClass* containingClassp, AstVar* arrVarp,
+    void cloneElementConstraints(AstClass* containingClassp, AstVar* arrVarp, AstClass* elemClassp,
                                  AstClass* targetClassp) {
         FileLine* const fl = arrVarp->fileline();
-        const AstNodeDType* const arrDtypep = arrVarp->dtypep()->skipRefp();
-        AstClass* const elemClassp
-            = VN_AS(arrDtypep->subDTypep()->skipRefp(), ClassRefDType)->classp();
         elemClassp->foreachMember([&](AstClass*, AstConstraint* const constrp) {
-            AstVar* const idxVarp
-                = new AstVar{fl, VVarType::BLOCKTEMP, "__Velem", arrVarp->findIntDType()};
-            idxVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
-            AstNodeExpr* idxp = new AstVarRef{fl, idxVarp, VAccess::READ};
-            AstVarRef* const arrRefp = new AstVarRef{fl, containingClassp, arrVarp, VAccess::READ};
-            AstNodeExpr* elemp;
-            if (const AstUnpackArrayDType* const adtypep = VN_CAST(arrDtypep, UnpackArrayDType)) {
-                if (adtypep->lo()) {
-                    idxp = new AstSub{fl, idxp,
-                                      new AstConst{fl, AstConst::WidthedValue{}, 32,
-                                                   static_cast<uint32_t>(adtypep->lo())}};
+            // The element, selected by a foreach variable for each dimension
+            AstVar* idxVarsp = nullptr;
+            AstNodeExpr* elemp = new AstVarRef{fl, containingClassp, arrVarp, VAccess::READ};
+            int dim = 0;
+            for (const AstNodeDType* dtypep = arrVarp->dtypep()->skipRefp();
+                 !VN_IS(dtypep, ClassRefDType); dtypep = dtypep->subDTypep()->skipRefp()) {
+                const AstAssocArrayDType* const assocDtypep = VN_CAST(dtypep, AssocArrayDType);
+                AstVar* const idxVarp
+                    = new AstVar{fl, VVarType::BLOCKTEMP, "__Velem" + cvtToStr(dim++),
+                                 assocDtypep ? assocDtypep->keyDTypep() : arrVarp->findIntDType()};
+                idxVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+                idxVarsp = AstNode::addNext(idxVarsp, idxVarp);
+                AstNodeExpr* idxp = new AstVarRef{fl, idxVarp, VAccess::READ};
+                if (const AstUnpackArrayDType* const adtypep = VN_CAST(dtypep, UnpackArrayDType)) {
+                    if (adtypep->lo()) {
+                        idxp = new AstSub{fl, idxp,
+                                          new AstConst{fl, AstConst::WidthedValue{}, 32,
+                                                       static_cast<uint32_t>(adtypep->lo())}};
+                    }
+                    elemp = new AstArraySel{fl, elemp, idxp};
+                } else if (assocDtypep) {
+                    elemp = new AstAssocSel{fl, elemp, idxp};
+                } else if (VN_IS(dtypep, DynArrayDType)) {
+                    elemp = new AstDynArraySel{fl, elemp, idxp};
+                } else {
+                    elemp = new AstQueueSel{fl, elemp, idxp};
                 }
-                elemp = new AstArraySel{fl, arrRefp, idxp};
-            } else if (VN_IS(arrDtypep, DynArrayDType)) {
-                elemp = new AstDynArraySel{fl, arrRefp, idxp};
-            } else {
-                elemp = new AstQueueSel{fl, arrRefp, idxp};
             }
             AstConstraint* const clonep
                 = cloneSubObjectConstraintp(constrp, elemp, arrVarp->name(), targetClassp);
@@ -558,10 +571,12 @@ class RandomizeMarkVisitor final : public VNVisitor {
                 }
             }
             if (bodyp) {
+                AstVarRef* const arrRefp
+                    = new AstVarRef{fl, containingClassp, arrVarp, VAccess::READ};
                 clonep->addItemsp(new AstConstraintForeach{
-                    fl, new AstForeachHeader{fl, arrRefp->cloneTree(false), idxVarp}, bodyp});
+                    fl, new AstForeachHeader{fl, arrRefp, idxVarsp}, bodyp});
             } else {
-                VL_DO_DANGLING(idxVarp->deleteTree(), idxVarp);
+                VL_DO_DANGLING(idxVarsp->deleteTree(), idxVarsp);
             }
             VL_DO_DANGLING(elemp->deleteTree(), elemp);
             if (clonep) addClonedConstraint(targetClassp, clonep);
@@ -836,11 +851,9 @@ class RandomizeMarkVisitor final : public VNVisitor {
             classp->foreachMember([&](AstClass* const containingClassp, AstVar* const memberVarp) {
                 if (!memberVarp->rand().isRandomizable()) return;
                 const AstNodeDType* const dtypep = memberVarp->dtypep()->skipRefp();
-                if (VN_IS(dtypep, UnpackArrayDType) || VN_IS(dtypep, DynArrayDType)
-                    || VN_IS(dtypep, QueueDType)) {
-                    if (VN_IS(dtypep->subDTypep()->skipRefp(), ClassRefDType)
-                        && constrainsElements(classp, nodep->withp(), memberVarp)) {
-                        cloneElementConstraints(containingClassp, memberVarp, classp);
+                if (AstClass* const elemClassp = objectArrayClassp(dtypep)) {
+                    if (constrainsElements(classp, nodep->withp(), memberVarp)) {
+                        cloneElementConstraints(containingClassp, memberVarp, elemClassp, classp);
                     }
                     return;
                 }
