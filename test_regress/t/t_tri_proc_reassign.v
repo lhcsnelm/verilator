@@ -82,6 +82,18 @@ module t (
     if (enable_lo) proc_if.partial_result[2:1] = 2'b10;
   end
 
+  // A variable leaves the net it drives to the net's other drivers where it is z
+  logic [3:0] var_driver;
+  wire [3:0] var_driver_bus;
+  assign var_driver_bus = var_driver;
+  assign var_driver_bus = 4'bzz10;
+
+  always_comb begin
+    var_driver = 'z;
+    if (enable_hi) var_driver[3:2] = 2'b01;
+    if (enable_b) var_driver[3:2] = 2'b10;
+  end
+
   always @(posedge clk) begin
     cyc <= cyc + 1;
     if (cyc == 0) begin
@@ -98,6 +110,7 @@ module t (
       `checkh(indexed_result, 4'bzzz1);
       `checkh(proc_if.whole_result, 7'h21);
       `checkh(proc_if.partial_result, 4'bz10z);
+      `checkh(var_driver_bus, 4'b0110);
       select <= 6'h2b;
       enable_a <= 1'b0;
       enable_b <= 1'b1;
@@ -112,6 +125,7 @@ module t (
       `checkh(indexed_result, 4'bz1zz);
       `checkh(proc_if.whole_result, 7'hzz);
       `checkh(proc_if.partial_result, 4'bz10z);
+      `checkh(var_driver_bus, 4'b1010);
       select <= 6'h2c;
       enable_b <= 1'b0;
       enable_hi <= 1'b0;
@@ -125,6 +139,7 @@ module t (
       `checkh(indexed_result, 4'bz1zz);
       `checkh(proc_if.whole_result, 7'hzz);
       `checkh(proc_if.partial_result, 4'bz10z);
+      `checkh(var_driver_bus, 4'bzz10);
       select <= 6'h00;
       enable_lo <= 1'b0;
     end

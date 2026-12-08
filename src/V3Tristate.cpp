@@ -1570,17 +1570,25 @@ class TristateVisitor final : public TristateBaseVisitor {
         for (auto& varpAssigns : m_assigns) {
             Assigns& assigns = varpAssigns.second;
             if (assigns.size() <= 1) continue;
+            // A tristate net is driven by a tristate variable only where that is not z
+            const bool netTristate = m_tgraph.isTristate(varpAssigns.first);
+            const auto isTristate = [&](const AstAssignW* assignp) {
+                return m_tgraph.isTristate(assignp)
+                       || (netTristate && assignp->rhsp()->exists([&](const AstNodeVarRef* refp) {
+                              return m_tgraph.isTristate(refp->varp());
+                          }));
+            };
             auto maxIt = std::max_element(
                 assigns.begin(), assigns.end(), [&](const AstAssignW* ap, const AstAssignW* bp) {
-                    if (m_tgraph.isTristate(ap)) return !m_tgraph.isTristate(bp);
-                    if (m_tgraph.isTristate(bp)) return false;
+                    if (isTristate(ap)) return !isTristate(bp);
+                    if (isTristate(bp)) return false;
                     const uint8_t minStrengthA = std::min(getStrength(ap, 0), getStrength(ap, 1));
                     const uint8_t minStrengthB = std::min(getStrength(bp, 0), getStrength(bp, 1));
                     return minStrengthA < minStrengthB;
                 });
             // If RHSs of all assignments are tristate, 1st element is returned, so it is
             // needed to check if it is non-tristate.
-            const AstAssignW* const strongestp = m_tgraph.isTristate(*maxIt) ? nullptr : *maxIt;
+            const AstAssignW* const strongestp = isTristate(*maxIt) ? nullptr : *maxIt;
             if (strongestp) {
                 const uint8_t greatestKnownStrength
                     = std::min(getStrength(strongestp, 0), getStrength(strongestp, 1));
