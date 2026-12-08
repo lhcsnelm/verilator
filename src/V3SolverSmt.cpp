@@ -2182,7 +2182,8 @@ class ConstraintExprVisitor final : public VNVisitor {
     void renameArrayExpr(AstSFormatF* const newp) const {
         if (m_structSel) {
             newp->name("%s.%s");
-            newp->exprsp()->nextp()->name("%x");
+            // Without leading zeros, as registered, so the name does not depend on index width
+            newp->exprsp()->nextp()->name("%0x");
         }
     }
     void visit(AstArraySel* nodep) override {
