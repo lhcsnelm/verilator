@@ -112,6 +112,21 @@ class Handle;
   }
 endclass
 
+class Elem;
+  rand bit [7:0] arr[];
+  function new();
+    arr = new[3];
+  endfunction
+endclass
+
+class Objs;
+  rand Elem objs[2];
+  function new();
+    foreach (objs[i]) objs[i] = new;
+  endfunction
+  constraint c {foreach (objs[i]) objs[i].arr.sum() == 8'(20 + i);}
+endclass
+
 module t;
   initial begin
     automatic ReductionDynSubArr sub = new();
@@ -119,6 +134,7 @@ module t;
     automatic Queues q = new;
     automatic Nested n = new;
     automatic Handle h = new;
+    automatic Objs o = new;
     int randomize_result;
     repeat (5) begin
       randomize_result = sub.randomize();
@@ -143,6 +159,9 @@ module t;
       randomize_result = h.randomize();
       `checkd(randomize_result, 1);
       `checkd(h.s.st.arr.sum(), 11);
+      randomize_result = o.randomize();
+      `checkd(randomize_result, 1);
+      foreach (o.objs[i]) `checkd(o.objs[i].arr.sum(), 8'(20 + i));
     end
     $write("*-* All Finished *-*\n");
     $finish;
