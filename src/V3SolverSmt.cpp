@@ -3250,9 +3250,13 @@ class SolverSmtLowering final : public V3SolverLowering {
             while (!(varp = VN_CAST(m_memberMap.findMember(ownerp, memberName), Var))) {
                 ownerp = ownerp->extendsp()->classp();
             }
+            const AstClassRefDType* const refp
+                = VN_CAST(varp->dtypep()->skipRefp(), ClassRefDType);
+            // An array's elements are checked in the foreach their constraint was cloned into
+            if (!refp) break;
             pathp = pathp ? static_cast<AstNodeExpr*>(new AstMemberRef{fl, pathp, varp})
                           : new AstVarRef{fl, ownerp, varp, VAccess::READ};
-            classp = VN_AS(varp->dtypep()->skipRefp(), ClassRefDType)->classp();
+            classp = refp->classp();
         }
         return pathp;
     }

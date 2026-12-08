@@ -414,25 +414,18 @@ class RandomizeMarkVisitor final : public VNVisitor {
         return exprp;
     }
 
-    // Process a single constraint during nested constraint cloning
-    void processNestedConstraint(AstConstraint* const constrp, AstVarRef* rootVarRefp,
-                                 const std::vector<AstVar*>& newPath, AstClass* targetClassp) {
-        std::string pathPrefix = rootVarRefp->name();
-        for (AstVar* pathMemberVarp : newPath) {
-            pathPrefix += GLOBAL_CONSTRAINT_SEPARATOR + pathMemberVarp->name();
+    // Clone constraint constrp of a sub-object as a constraint of targetClassp named
+    // prefix__DT__<its name>, reaching the sub-object's members through clones of objp.
+    // Returns nullptr if another path to the sub-object cloned it already.
+    AstConstraint* cloneSubObjectConstraintp(AstConstraint* constrp, AstNodeExpr* objp,
+                                             const std::string& prefix,
+                                             const AstClass* targetClassp) {
+        const std::string newName = prefix + GLOBAL_CONSTRAINT_SEPARATOR + constrp->name();
+        if (targetClassp->existsMember([&](const AstClass*, const AstConstraint* existingp) {
+                return existingp->name() == newName;
+            })) {
+            return nullptr;
         }
-
-        const std::string newName = pathPrefix + GLOBAL_CONSTRAINT_SEPARATOR + constrp->name();
-
-        // Check if this constraint already exists in the target class
-        bool isDuplicate = false;
-        targetClassp->foreachMember([&](AstClass* const, AstConstraint* const existingConstrp) {
-            if (existingConstrp->name() == newName) {
-                // Multiple paths lead to same constraint - unsupported pattern
-                isDuplicate = true;
-            }
-        });
-        if (isDuplicate) return;
 
         AstConstraint* const cloneConstrp = constrp->cloneTree(false);
         cloneConstrp->name(newName);
@@ -444,9 +437,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
             if (AstVarRef* const varRefp = VN_CAST(exprp, VarRef)) {
                 if (!varRefp->varp()->isClassMember() || varRefp->varp()->lifetime().isStatic())
                     return;
-                AstNodeExpr* const chainp = buildMemberRefChain(rootVarRefp, newPath);
-                AstMemberRef* const finalRefp
-                    = new AstMemberRef{varRefp->fileline(), chainp, varRefp->varp()};
+                AstMemberRef* const finalRefp = new AstMemberRef{
+                    varRefp->fileline(), objp->cloneTree(false), varRefp->varp()};
                 finalRefp->user2p(m_classp);
                 varRefp->replaceWith(finalRefp);
                 VL_DO_DANGLING(pushDeletep(varRefp), varRefp);
@@ -458,11 +450,10 @@ class RandomizeMarkVisitor final : public VNVisitor {
             }
         });
         for (AstFuncRef* funcRefp : funcRefps) {
-            AstNodeExpr* const chainp = buildMemberRefChain(rootVarRefp, newPath);
             AstArg* const argsp
                 = funcRefp->argsp() ? funcRefp->argsp()->unlinkFrBackWithNext() : nullptr;
-            AstMethodCall* const callp
-                = new AstMethodCall{funcRefp->fileline(), chainp, funcRefp->name(), argsp};
+            AstMethodCall* const callp = new AstMethodCall{
+                funcRefp->fileline(), objp->cloneTree(false), funcRefp->name(), argsp};
             callp->taskp(funcRefp->taskp());
             callp->classOrPackagep(funcRefp->classOrPackagep());
             callp->dtypep(funcRefp->dtypep());
@@ -470,14 +461,111 @@ class RandomizeMarkVisitor final : public VNVisitor {
             funcRefp->replaceWith(callp);
             VL_DO_DANGLING(pushDeletep(funcRefp), funcRefp);
         }
-        funcRefps.clear();
-
-        // Add constraint directly to the target class
-        targetClassp->addMembersp(cloneConstrp);
+        return cloneConstrp;
+    }
+    void addClonedConstraint(AstClass* const targetClassp, AstConstraint* const constrp) {
+        targetClassp->addMembersp(constrp);
         // Immediately iterate to set user1 marks, as a constraint of the target class
         VL_RESTORER(m_classp);
         m_classp = targetClassp;
-        iterateConst(cloneConstrp);
+        iterateConst(constrp);
+    }
+
+    // Process a single constraint during nested constraint cloning
+    void processNestedConstraint(AstConstraint* const constrp, AstVarRef* rootVarRefp,
+                                 const std::vector<AstVar*>& newPath, AstClass* targetClassp) {
+        std::string pathPrefix = rootVarRefp->name();
+        for (AstVar* pathMemberVarp : newPath) {
+            pathPrefix += GLOBAL_CONSTRAINT_SEPARATOR + pathMemberVarp->name();
+        }
+        AstNodeExpr* const objp = buildMemberRefChain(rootVarRefp, newPath);
+        if (AstConstraint* const clonep
+            = cloneSubObjectConstraintp(constrp, objp, pathPrefix, targetClassp)) {
+            addClonedConstraint(targetClassp, clonep);
+        }
+        VL_DO_DANGLING(objp->deleteTree(), objp);
+    }
+
+    // True if a constraint of classp, or the with clause withp of its randomize(), references a
+    // member of an element of the array arrVarp
+    static bool constrainsElements(const AstClass* classp, const AstWith* withp,
+                                   const AstVar* arrVarp) {
+        const auto isElementMember = [&](const AstMemberRef* refp) {
+            const AstNodeSel* const selp = VN_CAST(refp->fromp(), NodeSel);
+            if (!selp) return false;
+            // In the with clause of obj.randomize(), the array is a member of obj
+            if (const AstMemberRef* const arrRefp = VN_CAST(selp->fromp(), MemberRef)) {
+                return arrRefp->varp() == arrVarp;
+            }
+            const AstVarRef* const arrRefp = VN_CAST(selp->fromp(), VarRef);
+            return arrRefp && arrRefp->varp() == arrVarp;
+        };
+        return (withp && withp->exists(isElementMember))
+               || classp->existsMember([&](const AstClass*, const AstConstraint* constrp) {
+                      return constrp->exists(isElementMember);
+                  });
+    }
+    // Clone the constraints of the objects in the rand array arrVarp into targetClassp, whose
+    // solver solves the objects' members, so their own randomize() is not called
+    void cloneElementConstraints(AstClass* containingClassp, AstVar* arrVarp,
+                                 AstClass* targetClassp) {
+        FileLine* const fl = arrVarp->fileline();
+        const AstNodeDType* const arrDtypep = arrVarp->dtypep()->skipRefp();
+        AstClass* const elemClassp
+            = VN_AS(arrDtypep->subDTypep()->skipRefp(), ClassRefDType)->classp();
+        elemClassp->foreachMember([&](AstClass*, AstConstraint* const constrp) {
+            AstVar* const idxVarp
+                = new AstVar{fl, VVarType::BLOCKTEMP, "__Velem", arrVarp->findIntDType()};
+            idxVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+            AstNodeExpr* idxp = new AstVarRef{fl, idxVarp, VAccess::READ};
+            AstVarRef* const arrRefp = new AstVarRef{fl, containingClassp, arrVarp, VAccess::READ};
+            AstNodeExpr* elemp;
+            if (const AstUnpackArrayDType* const adtypep = VN_CAST(arrDtypep, UnpackArrayDType)) {
+                if (adtypep->lo()) {
+                    idxp = new AstSub{fl, idxp,
+                                      new AstConst{fl, AstConst::WidthedValue{}, 32,
+                                                   static_cast<uint32_t>(adtypep->lo())}};
+                }
+                elemp = new AstArraySel{fl, arrRefp, idxp};
+            } else if (VN_IS(arrDtypep, DynArrayDType)) {
+                elemp = new AstDynArraySel{fl, arrRefp, idxp};
+            } else {
+                elemp = new AstQueueSel{fl, arrRefp, idxp};
+            }
+            AstConstraint* const clonep
+                = cloneSubObjectConstraintp(constrp, elemp, arrVarp->name(), targetClassp);
+            AstNodeConstraintItem* bodyp = nullptr;
+            while (AstNodeConstraintItem* const itemp = clonep ? clonep->itemsp() : nullptr) {
+                itemp->unlinkFrBack();
+                // A solve-before cannot be under a foreach, and it only orders the solving
+                if (VN_IS(itemp, ConstraintBefore)) {
+                    VL_DO_DANGLING(pushDeletep(itemp), itemp);
+                    continue;
+                }
+                // Each item is guarded on its own, as items under an if are one hard constraint
+                AstNodeExpr* const notNullp
+                    = new AstNeq{fl, elemp->cloneTree(false), new AstConst{fl, AstConst::Null{}}};
+                AstConstraintExpr* const softp = VN_CAST(itemp, ConstraintExpr);
+                if (softp && softp->isSoft()) {
+                    AstLogIf* const ifp
+                        = new AstLogIf{fl, notNullp, softp->exprp()->unlinkFrBack()};
+                    ifp->dtypeSetBit();
+                    softp->exprp(ifp);
+                    bodyp = AstNode::addNext(bodyp, itemp);
+                } else {
+                    bodyp = AstNode::addNext(bodyp,
+                                             new AstConstraintIf{fl, notNullp, itemp, nullptr});
+                }
+            }
+            if (bodyp) {
+                clonep->addItemsp(new AstConstraintForeach{
+                    fl, new AstForeachHeader{fl, arrRefp->cloneTree(false), idxVarp}, bodyp});
+            } else {
+                VL_DO_DANGLING(idxVarp->deleteTree(), idxVarp);
+            }
+            VL_DO_DANGLING(elemp->deleteTree(), elemp);
+            if (clonep) addClonedConstraint(targetClassp, clonep);
+        });
     }
 
     // Clone constraints from nested rand class members.
@@ -748,6 +836,14 @@ class RandomizeMarkVisitor final : public VNVisitor {
             classp->foreachMember([&](AstClass* const containingClassp, AstVar* const memberVarp) {
                 if (!memberVarp->rand().isRandomizable()) return;
                 const AstNodeDType* const dtypep = memberVarp->dtypep()->skipRefp();
+                if (VN_IS(dtypep, UnpackArrayDType) || VN_IS(dtypep, DynArrayDType)
+                    || VN_IS(dtypep, QueueDType)) {
+                    if (VN_IS(dtypep->subDTypep()->skipRefp(), ClassRefDType)
+                        && constrainsElements(classp, nodep->withp(), memberVarp)) {
+                        cloneElementConstraints(containingClassp, memberVarp, classp);
+                    }
+                    return;
+                }
                 const AstClassRefDType* const classRefp = VN_CAST(dtypep, ClassRefDType);
                 if (!classRefp || !classRefp->classp()) return;
                 AstClass* const memberClassp = classRefp->classp();
