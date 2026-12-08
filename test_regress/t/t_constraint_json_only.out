@@ -401,7 +401,7 @@
         ]},
         {"type":"STMTEXPR","addr":"(TH)","loc":"d,25:12,25:16",
          "exprp": [
-          {"type":"CMETHODHARD","name":"soft","addr":"(UH)","loc":"d,25:12,25:16","dtypep":"(FC)",
+          {"type":"CMETHODHARD","name":"soft_dist","addr":"(UH)","loc":"d,25:12,25:16","dtypep":"(FC)",
            "fromp": [
             {"type":"VARREF","name":"constraint","addr":"(VH)","loc":"d,25:12,25:16","dtypep":"(KC)","access":"RW","varp":"(LC)","classOrPackagep":"(N)"}
           ],

@@ -3090,6 +3090,7 @@ class AstConstraintExpr final : public AstNodeConstraintItem {
     // Constraint expression
     // @astgen op1 := exprp : AstNodeExpr
     bool m_isDisableSoft = false;  // Disable soft constraint expression
+    bool m_isDistPick = false;  // Weighted pick of a dist, softer than any soft constraint
     bool m_isSoft = false;  // Soft constraint expression
 public:
     AstConstraintExpr(FileLine* fl, AstNodeExpr* exprp)
@@ -3101,6 +3102,8 @@ public:
     void dumpJson(std::ostream& str) const override;
     bool isDisableSoft() const { return m_isDisableSoft; }
     void isDisableSoft(bool flag) { m_isDisableSoft = flag; }
+    bool isDistPick() const { return m_isDistPick; }
+    void isDistPick(bool flag) { m_isDistPick = flag; }
     bool isSoft() const { return m_isSoft; }
     void isSoft(bool flag) { m_isSoft = flag; }
 };

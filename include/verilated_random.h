@@ -279,7 +279,8 @@ class VlRandomizer VL_NOT_FINAL {
         const char* m_source;
     };
     std::vector<ConstraintLine> m_constraints_line;
-    std::vector<std::string> m_softConstraints;  // Soft constraints
+    std::vector<std::string> m_softConstraints;  // Soft constraints, lowest priority first
+    int m_nDistSofts = 0;  // Leading soft constraints that are weighted picks of dists
     std::map<std::string, std::shared_ptr<const VlRandomVar>> m_vars;  // Solver-dependent
     // Scratch buffer for randomConstraint(), reused across calls
     std::vector<const VlRandomVar*> m_randomConstraintVars;
@@ -1004,6 +1005,10 @@ public:
     // For a constant constraint; out of line, so callers do not each build a std::string
     void soft(const char* constraint, const char* filename = "", uint32_t linenum = 0,
               const char* source = "");
+    // The weighted pick of a dist, below every soft constraint, as its weights only distribute
+    // the solutions of the other constraints (IEEE 1800-2023 18.5.4)
+    void soft_dist(std::string constraint, const char* filename = "", uint32_t linenum = 0,
+                   const char* source = "");
     // name is kept without copying until clearConstraints(), like hard()'s varNames, so it
     // must live that long (the generated code passes literals)
     void pin_var(const char* name, int width, uint64_t value) {

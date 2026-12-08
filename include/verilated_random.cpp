@@ -4045,11 +4045,19 @@ void VlRandomizer::soft(const char* constraint, const char* filename, uint32_t l
     soft(std::string{constraint}, filename, linenum, source);
 }
 
+void VlRandomizer::soft_dist(std::string constraint, const char* /*filename*/,
+                             uint32_t /*linenum*/, const char* /*source*/) {
+    m_softConstraints.insert(m_softConstraints.begin() + m_nDistSofts++, std::move(constraint));
+}
+
 void VlRandomizer::disable_soft(const std::string& varName) {
     // IEEE 1800-2023 18.5.13: Remove all soft constraints referencing the variable
+    const auto references
+        = [&](const std::string& c) { return c.find(varName) != std::string::npos; };
+    m_nDistSofts -= static_cast<int>(std::count_if(
+        m_softConstraints.begin(), m_softConstraints.begin() + m_nDistSofts, references));
     m_softConstraints.erase(
-        std::remove_if(m_softConstraints.begin(), m_softConstraints.end(),
-                       [&](const std::string& c) { return c.find(varName) != std::string::npos; }),
+        std::remove_if(m_softConstraints.begin(), m_softConstraints.end(), references),
         m_softConstraints.end());
 }
 
@@ -4060,6 +4068,7 @@ void VlRandomizer::clearConstraints() {
     m_constraints_line.clear();
     m_solveBefore.clear();
     m_softConstraints.clear();
+    m_nDistSofts = 0;
     m_uniqueArrays.clear();  // Re-registered by constraint setup
     // Keep m_vars for class member randomization
 }

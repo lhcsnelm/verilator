@@ -2779,8 +2779,9 @@ class ConstraintExprVisitor final : public VNVisitor {
             return;
         }
         // Emit as soft or hard constraint per IEEE 1800-2023 18.5.13
-        const VCMethod method
-            = nodep->isSoft() ? VCMethod::RANDOMIZER_SOFT : VCMethod::RANDOMIZER_HARD;
+        const VCMethod method = nodep->isDistPick() ? VCMethod::RANDOMIZER_SOFT_DIST
+                                : nodep->isSoft()   ? VCMethod::RANDOMIZER_SOFT
+                                                    : VCMethod::RANDOMIZER_HARD;
         AstCMethodHard* const callp = new AstCMethodHard{
             nodep->fileline(),
             new AstVarRef{nodep->fileline(), VN_AS(m_genp->user2p(), NodeModule), m_genp,
@@ -4028,6 +4029,7 @@ class SolverSmtLowering final : public V3SolverLowering {
         }
         AstConstraintExpr* const chainExprp = new AstConstraintExpr{fl, chainp};
         chainExprp->isSoft(true);
+        chainExprp->isDistPick(true);
         return chainExprp;
     }
 
