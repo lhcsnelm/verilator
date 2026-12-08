@@ -2765,20 +2765,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
             return;
         }
-        // IEEE 1800-2023 18.5.1: A bare expression used as a constraint is
-        // implicitly treated as "expr != 0" when wider than 1 bit.
-        // Must wrap before iterateChildren, which converts to SMT format.
-        {
-            AstNodeExpr* const exprp = nodep->exprp();
-            if (exprp->width() > 1) {
-                FileLine* const fl = exprp->fileline();
-                const V3Number numZero{fl, exprp->width(), 0};
-                AstNodeExpr* const neqp
-                    = new AstNeq{fl, exprp->unlinkFrBack(), new AstConst{fl, numZero}};
-                neqp->user1(true);  // Mark as rand-dependent for SMT path
-                nodep->exprp(neqp);
-            }
-        }
+        makeBoolean(nodep);
         if (AstNodeExpr* const condp = newCurrentSizeCondp(nodep->exprp())) {
             AstLogIf* const ifp
                 = new AstLogIf{condp->fileline(), condp, nodep->exprp()->unlinkFrBack()};
@@ -3200,6 +3187,79 @@ class ConstraintExprVisitor final : public VNVisitor {
         return hoistListp;
     }
 
+    // IEEE 1800-2023 18.5.1: A bare expression used as a constraint is
+    // implicitly treated as "expr != 0" when wider than 1 bit.
+    // Must wrap before iterateChildren, which converts to SMT format.
+    static void makeBoolean(AstConstraintExpr* nodep) {
+        AstNodeExpr* const exprp = nodep->exprp();
+        if (exprp->width() <= 1) return;
+        FileLine* const fl = exprp->fileline();
+        const V3Number numZero{fl, exprp->width(), 0};
+        AstNodeExpr* const neqp = new AstNeq{fl, exprp->unlinkFrBack(), new AstConst{fl, numZero}};
+        neqp->user1(true);  // Mark as rand-dependent for SMT path
+        nodep->exprp(neqp);
+    }
+    // Copy of guardp && condp, guardp nullptr if none
+    static AstNodeExpr* newGuardp(AstNodeExpr* guardp, AstNodeExpr* condp) {
+        if (!guardp) return condp;
+        AstNodeExpr* const andp
+            = new AstLogAnd{condp->fileline(), guardp->cloneTreePure(false), condp};
+        andp->user1(guardp->user1() || condp->user1());
+        return andp;
+    }
+    // Unlink the soft constraints under itemp, returning them each guarded by guardp and the
+    // conditions of the ifs they are under below itemp
+    static AstNodeConstraintItem* takeSofts(AstNode* itemp, AstNodeExpr* guardp) {
+        FileLine* const fl = itemp->fileline();
+        AstNodeConstraintItem* softsp = nullptr;
+        const auto takeAll = [&](AstNode* itemsp, AstNodeExpr* itemsGuardp) {
+            for (AstNode* const subp : VNList<AstNode>{itemsp}) {
+                softsp = AstNode::addNext(softsp, takeSofts(subp, itemsGuardp));
+            }
+            VL_DO_DANGLING(itemsGuardp->deleteTree(), itemsGuardp);
+        };
+        if (AstConstraintExpr* const exprp = VN_CAST(itemp, ConstraintExpr)) {
+            if (!exprp->isSoft()) return nullptr;
+            makeBoolean(exprp);
+            AstLogIf* const ifp
+                = new AstLogIf{fl, guardp->cloneTreePure(false), exprp->exprp()->unlinkFrBack()};
+            ifp->user1(true);
+            exprp->exprp(ifp);
+            softsp = exprp->unlinkFrBack();
+        } else if (AstConstraintIf* const ifp = VN_CAST(itemp, ConstraintIf)) {
+            takeAll(ifp->thensp(), newGuardp(guardp, ifp->condp()->cloneTreePure(false)));
+            AstNodeExpr* const notp = new AstLogNot{fl, ifp->condp()->cloneTreePure(false)};
+            notp->user1(ifp->condp()->user1());
+            takeAll(ifp->elsesp(), newGuardp(guardp, notp));
+        } else if (AstConstraintForeach* const foreachp = VN_CAST(itemp, ConstraintForeach)) {
+            takeAll(foreachp->bodyp(), guardp->cloneTreePure(false));
+            if (softsp) {
+                // A copy stays with the rest, and this foreach takes the soft constraints, with
+                // the dist bucket preamble their chains read
+                AstConstraintForeach* const hardp = foreachp->cloneTree(false);
+                hardp->user3p(nullptr);
+                foreachp->replaceWith(hardp);
+                if (AstNode* const hardsp = foreachp->bodyp()) {
+                    VL_DO_DANGLING(hardsp->unlinkFrBackWithNext()->deleteTree(), hardsp);
+                }
+                foreachp->addBodyp(softsp);
+                softsp = foreachp;
+            }
+        }
+        return softsp;
+    }
+    // Move the soft constraints under each if after it, guarded by its conditions, as an if is
+    // folded to one hard constraint (see visit(AstConstraintIf*))
+    static void hoistSofts(AstNode* itemsp) {
+        for (AstNode* const itemp : VNList<AstNode>{itemsp}) {
+            if (AstConstraintForeach* const foreachp = VN_CAST(itemp, ConstraintForeach)) {
+                hoistSofts(foreachp->bodyp());
+            } else if (VN_IS(itemp, ConstraintIf)) {
+                if (AstNode* const softsp = takeSofts(itemp, nullptr)) itemp->addNextHere(softsp);
+            }
+        }
+    }
+
 public:
     // CONSTRUCTORS
     explicit ConstraintExprVisitor(AstClass* classp, VMemberMap& memberMap, AstNode* nodep,
@@ -3234,6 +3294,7 @@ public:
             = nodep ? extractConditionalDisableSofts(nodep, nullptr) : nullptr) {
             nodep->addNext(hoistListp);
         }
+        hoistSofts(nodep);
         iterateAndNextNull(nodep);
     }
 };
@@ -3972,14 +4033,8 @@ class SolverSmtLowering final : public V3SolverLowering {
 
     // Replace AstDist with weighted bucket selection via AstConstraintIf chain.
     // Supports both constant and variable weight expressions.
-    // Conditions of the if/else constraints a dist is under, each true if of the else branch,
-    // outside foreach constraints
-    using DistGuards = std::vector<std::pair<AstNodeExpr*, bool>>;
-
     void lowerDistConstraints(AstNodeFTask* taskp, AstNodeConstraintItem* constrItemsp,
-                              AstVar* randModeVarp, AstConstraintForeach* foreachp = nullptr,
-                              DistGuards* guardsp = nullptr,
-                              AstNodeConstraintItem* topItemp = nullptr) {
+                              AstVar* randModeVarp, AstConstraintForeach* foreachp = nullptr) {
         // When inside a foreach, bucket preamble stmts are stored in foreachp->user3p()
         // (as a linked list) so visit(AstConstraintForeach*) can inject them into the
         // real AstForeach body. Outside a foreach, they go directly into taskp. The
@@ -4002,16 +4057,9 @@ class SolverSmtLowering final : public V3SolverLowering {
         for (AstNodeConstraintItem* const itemp : VNList<AstNodeConstraintItem>{constrItemsp}) {
             // dist can appear inside an if/else or foreach constraint.
             if (AstConstraintIf* const cifp = VN_CAST(itemp, ConstraintIf)) {
-                DistGuards guards = guardsp ? *guardsp : DistGuards{};
-                DistGuards* const innerGuardsp = foreachp ? nullptr : &guards;
-                AstNodeConstraintItem* const innerTopp = topItemp ? topItemp : itemp;
-                guards.emplace_back(cifp->condp(), false);
-                lowerDistConstraints(taskp, cifp->thensp(), randModeVarp, foreachp, innerGuardsp,
-                                     innerTopp);
+                lowerDistConstraints(taskp, cifp->thensp(), randModeVarp, foreachp);
                 if (cifp->elsesp()) {
-                    guards.back().second = true;
-                    lowerDistConstraints(taskp, cifp->elsesp(), randModeVarp, foreachp,
-                                         innerGuardsp, innerTopp);
+                    lowerDistConstraints(taskp, cifp->elsesp(), randModeVarp, foreachp);
                 }
                 continue;
             }
@@ -4036,12 +4084,7 @@ class SolverSmtLowering final : public V3SolverLowering {
                     AstConstraintIf* const liftedp = liftLogIfChainToConstraintIf(topLogIfp);
                     constrExprp->replaceWith(liftedp);
                     VL_DO_DANGLING(pushDeletep(constrExprp), constrExprp);
-                    // As if written as this if
-                    DistGuards guards = guardsp ? *guardsp : DistGuards{};
-                    guards.emplace_back(liftedp->condp(), false);
-                    lowerDistConstraints(taskp, liftedp->thensp(), randModeVarp, foreachp,
-                                         foreachp ? nullptr : &guards,
-                                         topItemp ? topItemp : liftedp);
+                    lowerDistConstraints(taskp, liftedp->thensp(), randModeVarp, foreachp);
                     continue;
                 }
             }
@@ -4127,41 +4170,10 @@ class SolverSmtLowering final : public V3SolverLowering {
                 = gateFrozenDist(buildWeightedBucketChain(distp, buckets, bucketVarp, cumSums),
                                  distp, buckets, randModeVarp);
 
-            if (guardsp && !guardsp->empty()) {
-                // Folding an if/else constraint makes its items one hard constraint, so the
-                // soft chain is after the outermost, under its conditions, and the rest in it
-                AstConstraintExpr* const softp = VN_AS(chainp, ConstraintExpr);
-                if (AstNode* const restp = softp->nextp()) {
-                    AstNodeConstraintItem* const itemsp = membershipp;
-                    itemsp->addNext(VN_AS(restp->unlinkFrBackWithNext(), NodeConstraintItem));
-                }
-                constrExprp->replaceWith(membershipp);
-                VL_DO_DANGLING(pushDeletep(constrExprp), constrExprp);
-                AstNodeExpr* guardp = nullptr;
-                for (const auto& guard : *guardsp) {
-                    AstNodeExpr* condp = guard.first->cloneTreePure(false);
-                    if (guard.second) {
-                        condp = new AstLogNot{fl, condp};
-                        condp->user1(true);
-                    }
-                    if (guardp) {
-                        guardp = new AstLogAnd{fl, guardp, condp};
-                        guardp->user1(true);
-                    } else {
-                        guardp = condp;
-                    }
-                }
-                AstLogIf* const ifp = new AstLogIf{fl, guardp, softp->exprp()->unlinkFrBack()};
-                ifp->dtypeSetBit();
-                ifp->user1(true);
-                softp->exprp(ifp);
-                topItemp->addNextHere(softp);
-            } else {
-                constrExprp->replaceWith(chainp);
-                VL_DO_DANGLING(pushDeletep(constrExprp), constrExprp);
-                // Hard membership precedes the soft bucket chain in the constraint list.
-                chainp->addHereThisAsNext(membershipp);
-            }
+            constrExprp->replaceWith(chainp);
+            VL_DO_DANGLING(pushDeletep(constrExprp), constrExprp);
+            // Hard membership precedes the soft bucket chain in the constraint list.
+            chainp->addHereThisAsNext(membershipp);
 
             // Clean up nodes used only as clone templates (never inserted into tree)
             for (auto& bucket : buckets) {

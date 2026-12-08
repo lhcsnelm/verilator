@@ -547,7 +547,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
             }
             AstConstraint* const clonep
                 = cloneSubObjectConstraintp(constrp, elemp, arrVarp->name(), targetClassp);
-            AstNodeConstraintItem* bodyp = nullptr;
+            AstNodeConstraintItem* itemsp = nullptr;
             while (AstNodeConstraintItem* const itemp = clonep ? clonep->itemsp() : nullptr) {
                 itemp->unlinkFrBack();
                 // A solve-before cannot be under a foreach, and it only orders the solving
@@ -555,26 +555,16 @@ class RandomizeMarkVisitor final : public VNVisitor {
                     VL_DO_DANGLING(pushDeletep(itemp), itemp);
                     continue;
                 }
-                // Each item is guarded on its own, as items under an if are one hard constraint
-                AstNodeExpr* const notNullp
-                    = new AstNeq{fl, elemp->cloneTree(false), new AstConst{fl, AstConst::Null{}}};
-                AstConstraintExpr* const softp = VN_CAST(itemp, ConstraintExpr);
-                if (softp && softp->isSoft()) {
-                    AstLogIf* const ifp
-                        = new AstLogIf{fl, notNullp, softp->exprp()->unlinkFrBack()};
-                    ifp->dtypeSetBit();
-                    softp->exprp(ifp);
-                    bodyp = AstNode::addNext(bodyp, itemp);
-                } else {
-                    bodyp = AstNode::addNext(bodyp,
-                                             new AstConstraintIf{fl, notNullp, itemp, nullptr});
-                }
+                itemsp = AstNode::addNext(itemsp, itemp);
             }
-            if (bodyp) {
+            if (itemsp) {
                 AstVarRef* const arrRefp
                     = new AstVarRef{fl, containingClassp, arrVarp, VAccess::READ};
-                clonep->addItemsp(new AstConstraintForeach{
-                    fl, new AstForeachHeader{fl, arrRefp, idxVarsp}, bodyp});
+                AstNodeExpr* const notNullp
+                    = new AstNeq{fl, elemp->cloneTree(false), new AstConst{fl, AstConst::Null{}}};
+                clonep->addItemsp(
+                    new AstConstraintForeach{fl, new AstForeachHeader{fl, arrRefp, idxVarsp},
+                                             new AstConstraintIf{fl, notNullp, itemsp, nullptr}});
             } else {
                 VL_DO_DANGLING(idxVarsp->deleteTree(), idxVarsp);
             }
