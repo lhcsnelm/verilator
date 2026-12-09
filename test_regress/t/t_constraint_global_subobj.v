@@ -272,6 +272,28 @@ class A9;
   endfunction
 endclass
 
+// Scenario 10 (arrays reached through a non-rand handle): their sizes are state in randomize()
+// with, also when named through the caller's handle to the randomized object.
+class C10;
+  rand bit arr[];
+endclass
+
+class B10;
+  C10 c;
+  function new();
+    c = new();
+    c.arr = new[5];
+  endfunction
+endclass
+
+class A10;
+  rand B10 b;
+  rand int n;
+  function new();
+    b = new();
+  endfunction
+endclass
+
 module t_constraint_global_subobj;
   B1 b1;
   SA2 a2;
@@ -288,6 +310,7 @@ module t_constraint_global_subobj;
   B8 b8;
   A9 a9;
   B9 b9;
+  A10 a10;
   int prevx, prevy, p3;
   bit varyx, varyy, vary3;
 
@@ -451,6 +474,13 @@ module t_constraint_global_subobj;
         } != 1)
       $stop;
     if (b9.c.q.size() != 2 || b9.c.q.sum() != 9) $stop;
+
+    // Scenario 10: sizes of arrays reached through a non-rand handle.
+    a10 = new();
+    if (a10.randomize() with {n == b.c.arr.size();} != 1) $stop;
+    if (a10.n != 5 || a10.b.c.arr.size() != 5) $stop;
+    if (a10.randomize() with {n == a10.b.c.arr.size();} != 1) $stop;
+    if (a10.n != 5 || a10.b.c.arr.size() != 5) $stop;
 
     $write("*-* All Finished *-*\n");
     $finish;

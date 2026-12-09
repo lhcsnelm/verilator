@@ -4986,8 +4986,9 @@ public:
                     arrVarp = varRefp->varp();
                 }
                 if (!arrVarp) continue;
-                // Only handle rand-declared dynamic/assoc array variables
-                if (!arrVarp->rand().isRandomizable()) continue;
+                // Only a random array's size is solved, as in lowerConstraintMethod: one named
+                // through a non-rand handle or a caller's variable is state (IEEE 1800-2023 18.4)
+                if (!rootExprp->user1()) continue;
                 // Do not randomize associative array size (IEEE 18.4)
                 if (VN_IS(arrVarp->dtypep()->skipRefp(), AssocArrayDType)) continue;
                 if (SmtUtil::isHandleChain(rootExprp)) {
