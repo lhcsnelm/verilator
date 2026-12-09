@@ -26,6 +26,9 @@
 //        in priority order (deepest-nested global constraints first)
 //      * randomize() clears, re-runs the setup and calls the solver; arrays
 //        with constrained sizes take a two-phase solve (sizes, then elements)
+//      * a size is solved where the setup of an enabled constraint names it, and
+//        otherwise kept (IEEE 1800-2023 18.4): the setup sets a bit for an array's
+//        size, and marks each element of an array whose size it names
 // Each randomize() with {...} and std::randomize() with {...}:
 //      * lowers its constraints into a local VlRandomizer, derived from the
 //        class one for randomize() with {...}
@@ -3357,9 +3360,15 @@ class SolverSmtLowering final : public V3SolverLowering {
         AstVar* m_arrp;  // The array
         AstVar* m_sizesp;  // Its elements' sizes, solved after its own size
         AstVar* m_resizedp;  // Whether its elements have the solved sizes, read instead then
+        AstVar* m_namedp;  // Whether the setup named each element's size, so resizes it
     };
     std::map<AstClass*, std::vector<InnerSized>> m_innerSizedArrays;  // Per class constraining
     std::unordered_map<const AstVar*, InnerSized> m_innerSizeVars;  // Per array
+    // Size variables each constraint keeps in range
+    std::set<std::pair<const AstConstraint*, const AstVar*>> m_rangedSizes;
+    // Per class, the arrays its constraints name the size variables of, so resized only where
+    // the setup of such a constraint runs
+    std::map<AstClass*, VInsertionSet<AstVar*>> m_namedSizeArrays;
     using HandleSizeRefs = SmtUtil::HandleSizeRefs;
     std::map<AstClass*, HandleSizeRefs> m_handleSizeRefs;  // Per class constraining
     std::unordered_set<const AstClass*> m_sizePhaseClasses;  // Solving sizes before elements
@@ -3519,11 +3528,49 @@ class SolverSmtLowering final : public V3SolverLowering {
                                                      : getConstraintModeVar(classp);
         return RandModeVars::wrapIfMode(rmode, modeVarp, stmtp);
     }
-    AstTask* newSetupConstraintTask(AstClass* const nodep, const std::string& name) {
-        AstTask* const taskp = new AstTask{nodep->fileline(), name + "_setup_constraint"};
+    // Task adding the constraints of constrp, of class classp, to the solver
+    static AstTask* getCreateSetupTaskp(AstClass* const classp, AstConstraint* const constrp) {
+        if (AstTask* const taskp = VN_AS(constrp->user2p(), Task)) return taskp;
+        AstTask* const taskp
+            = new AstTask{classp->fileline(), constrp->name() + "_setup_constraint"};
         taskp->classMethod(true);
-        nodep->addMembersp(taskp);
+        classp->addMembersp(taskp);
+        constrp->user2p(taskp);
         return taskp;
+    }
+    // The bit the setup of a constraint naming the size variable of array arrVarp sets, so the
+    // variable is solved, and is otherwise pinned to the array's size (IEEE 1800-2023 18.4)
+    AstVar* getCreateSizeNamedVarp(AstVar* const arrVarp) {
+        AstClass* const classp = VN_AS(arrVarp->user2p(), Class);
+        const std::string name = "__V" + arrVarp->name() + "_size_named";
+        if (AstVar* const varp = VN_CAST(m_memberMap.findMember(classp, name), Var)) return varp;
+        return newMemberVarp(classp, name, arrVarp->findBitDType());
+    }
+    AstNodeStmt* newSetSizeNamedp(FileLine* const fl, AstVar* const arrVarp, const bool named) {
+        return new AstAssign{fl,
+                             newMemberRefp(fl, getCreateSizeNamedVarp(arrVarp), VAccess::WRITE),
+                             new AstConst{fl, AstConst::BitTrue{}, named}};
+    }
+    // After the setups of classp's constraints, pin the size variable of each array they name the
+    // size of to the array's size where no setup named it, and clear the bits the setups set
+    void addUnnamedSizePins(AstClass* const classp, AstTask* const setupAllTaskp,
+                            AstVar* const genp) {
+        FileLine* const fl = classp->fileline();
+        VInsertionSet<AstVar*> arrays;
+        for (AstClass* cp = classp; cp; cp = cp->extendsp() ? cp->extendsp()->classp() : nullptr) {
+            const auto it = m_namedSizeArrays.find(cp);
+            if (it != m_namedSizeArrays.end()) arrays.insert(it->second.begin(), it->second.end());
+        }
+        for (AstVar* const arrVarp : arrays) {
+            AstCMethodHard* const sizep = new AstCMethodHard{
+                fl, newMemberRefp(fl, arrVarp, VAccess::READ), VCMethod::DYN_SIZE};
+            sizep->dtypeSetInt();
+            AstVar* const namedVarp = getCreateSizeNamedVarp(arrVarp);
+            setupAllTaskp->addStmtsp(
+                new AstIf{fl, new AstLogNot{fl, newMemberRefp(fl, namedVarp, VAccess::READ)},
+                          newPinp(fl, genp, VN_AS(arrVarp->user4p(), Var)->name(), sizep)});
+            setupAllTaskp->addStmtsp(newSetSizeNamedp(fl, arrVarp, false));
+        }
     }
     // Task resizing the arrays constrp sizes
     static AstTask* getCreateResizerTaskp(AstClass* const classp, AstConstraint* const constrp) {
@@ -3568,31 +3615,33 @@ class SolverSmtLowering final : public V3SolverLowering {
         }
         return sizeVarp;
     }
-    // Build the constraint keeping the size variable of array arrVarp to the sizes the array
-    // can have: non-negative, as the variable is a signed int, and for a bounded queue at most
-    // its bound + 1 (IEEE 1800-2023 7.10.5). Returns a new AstConstraintExpr with user1 bits
-    // set for solver visibility.
-    AstConstraintExpr* createSizeRangeConstraint(FileLine* const fl, AstVar* const sizeVarp,
-                                                 const AstVar* const arrVarp,
-                                                 AstNodeExpr* derefFromp = nullptr) {
-        const auto newSizeRefp = [&]() {
-            AstNodeExpr* const refp = derefFromp ? buildMemberRefExprp(derefFromp, sizeVarp)
-                                                 : new AstVarRef{fl, sizeVarp, VAccess::READ};
-            refp->user1(true);
-            return refp;
-        };
-        AstNodeExpr* rangep = new AstGteS{fl, newSizeRefp(), new AstConst{fl, 0}};
+    // Build the constraint keeping the solved size sizep of an array of type dtypep to the sizes
+    // the array can have: non-negative, as sizes are solved as signed ints, and for a bounded
+    // queue at most its bound + 1 (IEEE 1800-2023 7.10.5). sizep has user1 set for solver
+    // visibility, as the expressions built here have.
+    static AstConstraintExpr* newSizeRangep(FileLine* const fl, AstNodeExpr* const sizep,
+                                            const AstNodeDType* const dtypep) {
+        AstNodeExpr* rangep = new AstGteS{fl, sizep, new AstConst{fl, 0}};
         rangep->user1(true);
-        const AstQueueDType* const queueDtp = VN_CAST(arrVarp->dtypep()->skipRefp(), QueueDType);
+        const AstQueueDType* const queueDtp = VN_CAST(dtypep->skipRefp(), QueueDType);
         if (queueDtp && queueDtp->boundp()) {
             AstNodeExpr* const maxp
-                = new AstLteS{fl, newSizeRefp(),
+                = new AstLteS{fl, sizep->cloneTree(false),
                               new AstConst{fl, static_cast<uint32_t>(queueDtp->boundConst() + 1)}};
             maxp->user1(true);
             rangep = new AstLogAnd{fl, rangep, maxp};
             rangep->user1(true);
         }
         return new AstConstraintExpr{fl, rangep};
+    }
+    // The newSizeRangep constraint of the size variable of array arrVarp
+    AstConstraintExpr* createSizeRangeConstraint(FileLine* const fl, AstVar* const sizeVarp,
+                                                 const AstVar* const arrVarp,
+                                                 AstNodeExpr* derefFromp = nullptr) {
+        AstNodeExpr* const refp = derefFromp ? buildMemberRefExprp(derefFromp, sizeVarp)
+                                             : new AstVarRef{fl, sizeVarp, VAccess::READ};
+        refp->user1(true);
+        return newSizeRangep(fl, refp, arrVarp->dtypep());
     }
     // Returns MemberRef chain, with deepest VarRef being reference to deepestVarp
     AstNodeExpr* buildMemberRefExprp(AstNodeExpr* exprp, AstVar* deepestVarp) {
@@ -4407,8 +4456,11 @@ class SolverSmtLowering final : public V3SolverLowering {
     }
 
     // Replace '.size()' of an element of a constrained dynamic array or queue with an element
-    // of a variable holding the sizes of the array's elements, solved once the array is sized
-    void lowerInnerSize(AstClass* const classp, AstCMethodHard* const nodep) {
+    // of a variable holding the sizes of the array's elements, solved once the array is sized.
+    // The setup building the constraint marks the element as named, as only named elements are
+    // resized (IEEE 1800-2023 18.4).
+    void lowerInnerSize(AstClass* const classp, AstConstraint* const constrp,
+                        AstCMethodHard* const nodep) {
         AstNodeSel* const selp = VN_CAST(nodep->fromp(), NodeSel);
         const AstQueueSel* const queueSelp = VN_CAST(selp, QueueSel);
         if (nodep->method() != VCMethod::DYN_SIZE || !selp
@@ -4420,15 +4472,37 @@ class SolverSmtLowering final : public V3SolverLowering {
         AstVar* const arrVarp = arrRefp->varp();
         InnerSized& inner = m_innerSizeVars[arrVarp];
         if (!inner.m_arrp) {
-            AstDynArrayDType* const dtypep = new AstDynArrayDType{fl, nodep->findIntDType()};
-            dtypep->dtypep(dtypep);
-            v3Global.rootp()->typeTablep()->addTypesp(dtypep);
+            const auto newDynArrayDTypep = [fl](AstNodeDType* const subDTypep) {
+                AstDynArrayDType* const dtypep = new AstDynArrayDType{fl, subDTypep};
+                dtypep->dtypep(dtypep);
+                v3Global.rootp()->typeTablep()->addTypesp(dtypep);
+                return dtypep;
+            };
             inner.m_arrp = arrVarp;
-            inner.m_sizesp
-                = newMemberVarp(classp, "__V" + arrVarp->name() + "_inner_size", dtypep);
+            inner.m_sizesp = newMemberVarp(classp, "__V" + arrVarp->name() + "_inner_size",
+                                           newDynArrayDTypep(nodep->findIntDType()));
             inner.m_resizedp = newMemberVarp(classp, "__V" + arrVarp->name() + "_resized",
                                              nodep->findBitDType());
+            inner.m_namedp = newMemberVarp(classp, "__V" + arrVarp->name() + "_inner_named",
+                                           newDynArrayDTypep(nodep->findBitDType()));
             m_innerSizedArrays[classp].push_back(inner);
+        }
+        if (m_rangedSizes.emplace(constrp, inner.m_sizesp).second) {
+            // Keep each solved size to the sizes the elements can have
+            AstVar* const indexVarp
+                = new AstVar{fl, VVarType::BLOCKTEMP, "__V" + arrVarp->name() + "_index",
+                             nodep->findIntDType()};
+            indexVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+            AstVarRef* const sizesRefp = newMemberRefp(fl, inner.m_sizesp, VAccess::READ);
+            sizesRefp->user1(true);
+            AstDynArraySel* const elemSizep
+                = new AstDynArraySel{fl, sizesRefp, new AstVarRef{fl, indexVarp, VAccess::READ}};
+            elemSizep->user1(true);
+            AstForeachHeader* const headerp = new AstForeachHeader{
+                fl, newMemberRefp(fl, inner.m_sizesp, VAccess::READ), indexVarp};
+            constrp->addItemsp(new AstConstraintForeach{
+                fl, headerp,
+                newSizeRangep(fl, elemSizep, arrVarp->dtypep()->skipRefp()->subDTypep())});
         }
         AstVarRef* const sizesRefp = newMemberRefp(fl, inner.m_sizesp, VAccess::READ);
         sizesRefp->user1(true);
@@ -4439,8 +4513,14 @@ class SolverSmtLowering final : public V3SolverLowering {
         AstCMethodHard* const currentp = nodep->cloneTree(false);
         currentp->user1(false);
         currentp->fromp()->user1(false);
-        AstCond* const sizep = new AstCond{fl, newMemberRefp(fl, inner.m_resizedp, VAccess::READ),
-                                           currentp, solvedp};
+        AstAssign* const markp = new AstAssign{
+            fl,
+            new AstDynArraySel{fl, newMemberRefp(fl, inner.m_namedp, VAccess::WRITE),
+                               selp->bitp()->cloneTree(false)},
+            new AstConst{fl, AstConst::BitTrue{}}};
+        AstCond* const sizep = new AstCond{
+            fl, new AstExprStmt{fl, markp, newMemberRefp(fl, inner.m_resizedp, VAccess::READ)},
+            currentp, solvedp};
         sizep->user1(true);
         nodep->replaceWith(sizep);
         VL_DO_DANGLING(nodep->deleteTree(), nodep);
@@ -4470,19 +4550,22 @@ class SolverSmtLowering final : public V3SolverLowering {
         refp->classOrPackagep(classp);
         return refp;
     }
-    // Size each array's element list of inner sizes to the array
+    // Size each array's element lists of inner sizes, and of no element named yet, to the array
     static AstNodeStmt* newInnerSizesResizesp(FileLine* const fl,
                                               const std::vector<InnerSized>& arrays) {
         AstNodeStmt* stmtsp = nullptr;
         for (const InnerSized& inner : arrays) {
-            AstCMethodHard* const sizep = new AstCMethodHard{
-                fl, newMemberRefp(fl, inner.m_arrp, VAccess::READ), VCMethod::DYN_SIZE};
-            sizep->dtypeSetInt();
-            AstCMethodHard* const resizep
-                = new AstCMethodHard{fl, newMemberRefp(fl, inner.m_sizesp, VAccess::WRITE),
-                                     VCMethod::DYN_RESIZE, sizep};
-            resizep->dtypeSetVoid();
-            stmtsp = AstNode::addNext(stmtsp, resizep->makeStmt());
+            const auto newResizep = [&](AstVar* const listVarp, const VCMethod method) {
+                AstCMethodHard* const sizep = new AstCMethodHard{
+                    fl, newMemberRefp(fl, inner.m_arrp, VAccess::READ), VCMethod::DYN_SIZE};
+                sizep->dtypeSetInt();
+                AstCMethodHard* const resizep = new AstCMethodHard{
+                    fl, newMemberRefp(fl, listVarp, VAccess::WRITE), method, sizep};
+                resizep->dtypeSetVoid();
+                return resizep->makeStmt();
+            };
+            stmtsp = AstNode::addNext(stmtsp, newResizep(inner.m_sizesp, VCMethod::DYN_RESIZE));
+            stmtsp = AstNode::addNext(stmtsp, newResizep(inner.m_namedp, VCMethod::DYN_RENEW));
         }
         return stmtsp;
     }
@@ -4502,7 +4585,7 @@ class SolverSmtLowering final : public V3SolverLowering {
         return new AstAssign{fl, newMemberRefp(fl, inner.m_resizedp, VAccess::WRITE),
                              new AstConst{fl, AstConst::BitTrue{}, resized}};
     }
-    // Resize each element of each array to its solved size
+    // Resize each element of each array the setup named the size of to its solved size
     static AstNodeStmt* newElementResizesp(FileLine* const fl,
                                            const std::vector<InnerSized>& arrays) {
         AstNodeStmt* stmtsp = nullptr;
@@ -4510,14 +4593,10 @@ class SolverSmtLowering final : public V3SolverLowering {
             AstVar* const indexVarp
                 = new AstVar{fl, VVarType::BLOCKTEMP, "__V" + inner.m_arrp->name() + "_index",
                              inner.m_sizesp->findIntDType()};
-            const auto newSizep = [&]() {
-                return new AstDynArraySel{fl, newMemberRefp(fl, inner.m_sizesp, VAccess::READ),
+            const auto newSelp = [&](AstVar* const listVarp) {
+                return new AstDynArraySel{fl, newMemberRefp(fl, listVarp, VAccess::READ),
                                           new AstVarRef{fl, indexVarp, VAccess::READ}};
             };
-            // A negative solved size leaves the element empty
-            AstNodeExpr* const sizep
-                = new AstCond{fl, new AstLtS{fl, newSizep(), new AstConst{fl, 0}},
-                              new AstConst{fl, 0}, newSizep()};
             AstNodeExpr* const elemp
                 = VN_IS(inner.m_arrp->dtypep()->skipRefp(), QueueDType)
                       ? static_cast<AstNodeExpr*>(
@@ -4526,11 +4605,12 @@ class SolverSmtLowering final : public V3SolverLowering {
                       : new AstDynArraySel{fl, newMemberRefp(fl, inner.m_arrp, VAccess::WRITE),
                                            new AstVarRef{fl, indexVarp, VAccess::READ}};
             AstCMethodHard* const resizep
-                = new AstCMethodHard{fl, elemp, VCMethod::DYN_RESIZE, sizep};
+                = new AstCMethodHard{fl, elemp, VCMethod::DYN_RESIZE, newSelp(inner.m_sizesp)};
             resizep->dtypeSetVoid();
             AstForeachHeader* const headerp = new AstForeachHeader{
                 fl, newMemberRefp(fl, inner.m_arrp, VAccess::READ), indexVarp};
-            stmtsp = AstNode::addNext(stmtsp, new AstForeach{fl, headerp, resizep->makeStmt()});
+            AstIf* const ifp = new AstIf{fl, newSelp(inner.m_namedp), resizep->makeStmt()};
+            stmtsp = AstNode::addNext(stmtsp, new AstForeach{fl, headerp, ifp});
         }
         return stmtsp;
     }
@@ -4566,7 +4646,7 @@ public:
             }
             AstVarRef* const queueVarRefp = VN_CAST(nodep->fromp(), VarRef);
             if (!queueVarRefp) {
-                lowerInnerSize(classp, nodep);
+                lowerInnerSize(classp, constrp, nodep);
                 // Otherwise a warning from ConstraintExprVisitor will be thrown
                 return;
             }
@@ -4574,21 +4654,26 @@ public:
             bool wasCreated = false;
             AstVar* const sizeVarp
                 = createOrGetSizeVar(classp, queueVarp, fl, nodep->findIntDType(), wasCreated);
-            if (wasCreated) {
-                // Associative arrays have no resize(); only generate resize
-                // for dynamic arrays and queues
-                if (!VN_IS(queueVarp->dtypep()->skipRefp(), AssocArrayDType)) {
-                    AstVarRef* const sizeVarRefp = new AstVarRef{
-                        fl, VN_AS(sizeVarp->user2p(), NodeModule), sizeVarp, VAccess::READ};
-                    AstCMethodHard* const resizep = new AstCMethodHard{
-                        fl, nodep->fromp()->unlinkFrBack(), VCMethod::DYN_RESIZE, sizeVarRefp};
-                    resizep->dtypep(nodep->findVoidDType());
-                    getCreateResizerTaskp(classp, constrp)
-                        ->addStmtsp(new AstStmtExpr{fl, resizep});
-                }
-
+            // Associative arrays have no resize(); only generate resize
+            // for dynamic arrays and queues
+            const bool resizable = !VN_IS(queueVarp->dtypep()->skipRefp(), AssocArrayDType);
+            if (wasCreated && resizable) {
+                AstVarRef* const sizeVarRefp = new AstVarRef{
+                    fl, VN_AS(sizeVarp->user2p(), NodeModule), sizeVarp, VAccess::READ};
+                AstCMethodHard* const resizep = new AstCMethodHard{
+                    fl, nodep->fromp()->unlinkFrBack(), VCMethod::DYN_RESIZE, sizeVarRefp};
+                resizep->dtypep(nodep->findVoidDType());
+                getCreateResizerTaskp(classp, constrp)->addStmtsp(new AstStmtExpr{fl, resizep});
+            }
+            if (m_rangedSizes.emplace(constrp, sizeVarp).second) {
                 // Keep the size variable to the sizes the array can have
                 constrp->addItemsp(createSizeRangeConstraint(fl, sizeVarp, queueVarp));
+                if (resizable) {
+                    m_namedSizeArrays[classp].insert(queueVarp);
+                    getCreateSetupTaskp(classp, constrp)
+                        ->addStmtsp(wrapIfConstraintMode(classp, constrp,
+                                                         newSetSizeNamedp(fl, queueVarp, true)));
+                }
             }
             AstVarRef* const sizeVarRefp = new AstVarRef{fl, VN_AS(sizeVarp->user2p(), NodeModule),
                                                          sizeVarp, VAccess::READ};
@@ -4609,11 +4694,7 @@ public:
             AstTask* const prepareArraysTaskp = createPrepareConstrainedArraysTask(nodep);
             const HandleSizeRefs handleSizeRefs = collectHandleSizeRefs(nodep);
             nodep->foreachMember([&](AstClass* const classp, AstConstraint* const constrp) {
-                AstTask* taskp = VN_AS(constrp->user2p(), Task);
-                if (!taskp) {
-                    taskp = newSetupConstraintTask(classp, constrp->name());
-                    constrp->user2p(taskp);
-                }
+                AstTask* const taskp = getCreateSetupTaskp(classp, constrp);
 
                 if (AstTask* const resizeTaskp = VN_CAST(constrp->user3p(), Task)) {
                     AstTask* const resizeAllTaskp = getCreateAggrResizeTask(nodep);
@@ -4682,6 +4763,7 @@ public:
                             setupAllTaskp->addStmtsp(stmtp);
                         });
                 }
+                addUnnamedSizePins(nodep, setupAllTaskp, genp);
             }
             // Save every size-constrained array of the hierarchy to generate array element
             // refresh later
@@ -4917,6 +4999,11 @@ public:
                         resizingsp
                             = AstNode::addNext(resizingsp, newSetResizingp(rootExprp, true));
                         resizedsp = AstNode::addNext(resizedsp, newSetResizingp(rootExprp, false));
+                        // Its size is solved, so the class's setup does not pin it
+                        resizingsp
+                            = AstNode::addNext(resizingsp, newSetSizeNamedp(fl, arrVarp, true));
+                        resizedsp
+                            = AstNode::addNext(resizedsp, newSetSizeNamedp(fl, arrVarp, false));
                     }
                 }
                 AstNodeExpr* const sizeNodeExprp = buildMemberRefExprp(rootExprp, sizeVarp);
