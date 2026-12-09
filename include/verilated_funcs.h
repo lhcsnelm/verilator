@@ -1231,6 +1231,16 @@ inline int _vl_cmps_w(int lbits, WDataInP const lwp, WDataInP const rwp) VL_PURE
     return 0;  // ==
 }
 
+// Order of signed associative array keys (IEEE 1800-2023 7.8.4)
+template <int N_Bits>
+struct VlLessSigned final {
+    bool operator()(QData lhs, QData rhs) const { return VL_LTS_IQQ(N_Bits, lhs, rhs); }
+    template <std::size_t N_Words>
+    bool operator()(const VlWide<N_Words>& lhs, const VlWide<N_Words>& rhs) const {
+        return VL_LTS_IWW(N_Bits, lhs, rhs);
+    }
+};
+
 //=========================================================================
 // Expressions
 

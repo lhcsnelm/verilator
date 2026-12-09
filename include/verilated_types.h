@@ -966,9 +966,12 @@ public:
     VL_ATTR_NOINLINE VlQueue& operator=(const VlQueue&) = default;
     VL_ATTR_NOINLINE VlQueue& operator=(VlQueue&&) = default;
 
-    // Template constuctors that construct from containers holding sub-classes
-    template <typename T_Subclass>
-    VL_ATTR_NOINLINE VlQueue(const VlQueue<VlClassRef<T_Subclass>, 0>&);
+    // Template constuctors that construct from containers holding sub-classes, or other
+    // element types converted element-wise as in VlAssocArray
+    template <typename T_Other,
+              typename
+              = typename std::enable_if<std::is_assignable<T_Value&, const T_Other&>::value>::type>
+    VL_ATTR_NOINLINE VlQueue(const VlQueue<T_Other, 0>&);
     template <typename T_Subclass>
     VL_ATTR_NOINLINE VlQueue(VlQueue<VlClassRef<T_Subclass>, 0>&&);
 
@@ -1535,11 +1538,13 @@ struct VlContainsCustomStruct<VlQueue<T_Value, N_MaxSize>> : VlContainsCustomStr
 // There are no multithreaded locks on this; the base variable must
 // be protected by other means
 //
-template <typename T_Key, typename T_Value>
+template <typename T_Key, typename T_Value, typename T_Compare = std::less<T_Key>>
 class VlAssocArray final {
 private:
     // TYPES
-    using Map = std::map<T_Key, T_Value>;
+    using Map = std::map<T_Key, T_Value, T_Compare>;
+    template <typename T_OtherKey, typename T_OtherValue, typename T_OtherCompare>
+    friend class VlAssocArray;  // Needed for converting construction
 
 public:
     using const_iterator = typename Map::const_iterator;
@@ -1573,6 +1578,15 @@ public:
     VlAssocArray(VlAssocArray&&) = default;
     VlAssocArray& operator=(const VlAssocArray&) = default;
     VlAssocArray& operator=(VlAssocArray&&) = default;
+    // Convert from keys ordered otherwise, e.g. 'bit [31:0]' keys assigned to 'int' keys.
+    // Containers convert by assigning each element, so nested arrays convert likewise.
+    template <typename T_OtherValue, typename T_OtherCompare>
+    // cppcheck-suppress noExplicitConstructor
+    /* implicit */ VlAssocArray(const VlAssocArray<T_Key, T_OtherValue, T_OtherCompare>& rhs)
+        : m_hasExplicitDefault{rhs.m_hasExplicitDefault} {
+        m_defaultValue = rhs.m_defaultValue;
+        for (const auto& item : rhs) m_map[item.first] = item.second;
+    }
     bool operator==(const VlAssocArray& rhs) const { return m_map == rhs.m_map; }
     bool operator!=(const VlAssocArray& rhs) const { return m_map != rhs.m_map; }
     bool operator<(const VlAssocArray& rhs) const { return m_map < rhs.m_map; }
@@ -1875,17 +1889,19 @@ public:
     }
 };
 
-template <typename T_Key, typename T_Value>
-std::string VL_TO_STRING(const VlAssocArray<T_Key, T_Value>& obj) {
+template <typename T_Key, typename T_Value, typename T_Compare>
+std::string VL_TO_STRING(const VlAssocArray<T_Key, T_Value, T_Compare>& obj) {
     return obj.to_string();
 }
 
-template <typename T_Key, typename T_Value>
-struct VlContainsCustomStruct<VlAssocArray<T_Key, T_Value>> : VlContainsCustomStruct<T_Value> {};
+template <typename T_Key, typename T_Value, typename T_Compare>
+struct VlContainsCustomStruct<VlAssocArray<T_Key, T_Value, T_Compare>>
+    : VlContainsCustomStruct<T_Value> {};
 
-template <typename T_Key, typename T_Value>
+template <typename T_Key, typename T_Value, typename T_Compare>
 void VL_READMEM_N(bool hex, int bits, const std::string& filename,
-                  VlAssocArray<T_Key, T_Value>& obj, QData start, QData end) VL_MT_SAFE {
+                  VlAssocArray<T_Key, T_Value, T_Compare>& obj, QData start,
+                  QData end) VL_MT_SAFE {
     VlReadMem rmem{hex, bits, filename, start, end};
     if (VL_UNLIKELY(!rmem.isOpen())) return;
     while (true) {
@@ -1899,15 +1915,16 @@ void VL_READMEM_N(bool hex, int bits, const std::string& filename,
     }
 }
 
-template <typename T_Key, typename T_Value>
+template <typename T_Key, typename T_Value, typename T_Compare>
 void VL_WRITEMEM_N(bool hex, int bits, const std::string& filename,
-                   const VlAssocArray<T_Key, T_Value>& obj, QData start, QData end) VL_MT_SAFE {
+                   const VlAssocArray<T_Key, T_Value, T_Compare>& obj, QData start,
+                   QData end) VL_MT_SAFE {
     VlWriteMem wmem{hex, bits, filename, start, end};
     if (VL_UNLIKELY(!wmem.isOpen())) return;
     const QData lo = std::min(start, end);
     const QData hi = std::max(start, end);
     const auto printIfInRange
-        = [&](const typename VlAssocArray<T_Key, T_Value>::const_iterator& it) {
+        = [&](const typename VlAssocArray<T_Key, T_Value, T_Compare>::const_iterator& it) {
               const QData addr = it->first;
               if (addr >= lo && addr <= hi) wmem.print(addr, true, &(it->second));
           };
@@ -2054,6 +2071,12 @@ public:
     bool neq(const T_Value that[N_Depth]) const { return neq(*this, that); }
     void assign(const T_Value that[N_Depth]) { std::copy_n(that, N_Depth, m_storage); }
     void operator=(const T_Value that[N_Depth]) { assign(that); }
+    // Element-wise conversion as in VlAssocArray, an assignment as this is an aggregate
+    template <typename T_Other>
+    VlUnpacked& operator=(const VlUnpacked<T_Other, N_Depth>& that) {
+        for (std::size_t i = 0; i < N_Depth; ++i) m_storage[i] = that[i];
+        return *this;
+    }
     bool operator<(const VlUnpacked<T_Value, N_Depth>& that) const {
         for (int index = 0; index < N_Depth; ++index) {
             if (m_storage[index] < that.m_storage[index]) return true;
@@ -2825,10 +2848,13 @@ inline T VL_NULL_CHECK(T t, const char* filename, int linenum) {
 //======================================================================
 
 template <typename T_Value>
-template <typename T_Subclass>
-VL_ATTR_NOINLINE VlQueue<T_Value, 0>::VlQueue(const VlQueue<VlClassRef<T_Subclass>, 0>& that)
-    : m_deque{that.begin(), that.end()}
-    , m_defaultValue{that.atDefault()} {}
+template <typename T_Other, typename>
+VL_ATTR_NOINLINE VlQueue<T_Value, 0>::VlQueue(const VlQueue<T_Other, 0>& that) {
+    m_deque.resize(that.size());
+    size_t i = 0;
+    for (const T_Other& value : that) m_deque[i++] = value;
+    m_defaultValue = that.atDefault();
+}
 
 template <typename T_Value>
 template <typename T_Subclass>
