@@ -2374,7 +2374,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             // Check if the root variable participates in global constraints
             if (const AstVarRef* const varRefp = VN_CAST(rootNodep, VarRef)) {
                 AstVar* const constrainedVarp = varRefp->varp();
-                if (constrainedVarp->globalConstrained()) {
+                if (constrainedVarp->globalConstrained() && nodep->user1()) {
                     bool const beforeIterate = m_nestedAccessp;
                     // Global constraint - unwrap the MemberRef
                     iterateChildren(nodep);

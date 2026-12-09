@@ -330,6 +330,36 @@ class RandomizeMarkVisitor final : public VNVisitor {
         return VN_IS(cmpp->lhsp()->dtypep()->skipRefp(), ClassRefDType)
                || VN_IS(cmpp->rhsp()->dtypep()->skipRefp(), ClassRefDType);
     }
+    // IEEE 1800-2023 18.5: a rand member of the object randomized is a random variable however
+    // it is reached, as through a policy object's handle back to it. So a state read h.v of one
+    // becomes (h == this) ? v : h.v, decided before solving.
+    void readThisMember(AstMemberRef* nodep) {
+        AstVar* const varp = nodep->varp();
+        if (!varp->rand().isRandomizable() || varp->lifetime().isStatic()
+            || !varp->dtypep()->skipRefp()->isIntegralOrPacked()) {
+            return;
+        }
+        const AstClassRefDType* const fromDtp
+            = VN_CAST(nodep->fromp()->dtypep()->skipRefp(), ClassRefDType);
+        if (!fromDtp || !AstClass::isClassRelated(m_classp, fromDtp->classp())) return;
+        AstClass* declClassp = nullptr;
+        m_classp->foreachMember([&](AstClass* classp, AstVar* memberp) {
+            if (memberp == varp) declClassp = classp;
+        });
+        if (!declClassp) return;
+        FileLine* const fl = nodep->fileline();
+        AstClassRefDType* const thisDtp = new AstClassRefDType{fl, m_classp, nullptr};
+        v3Global.rootp()->typeTablep()->addTypesp(thisDtp);
+        AstNodeExpr* const isThisp
+            = new AstEq{fl, nodep->fromp()->cloneTreePure(false), new AstThisRef{fl, thisDtp}};
+        AstVarRef* const thisMemberp = new AstVarRef{fl, declClassp, varp, VAccess::READ};
+        thisMemberp->user1(true);
+        VNRelinker relinker;
+        nodep->unlinkFrBack(&relinker);
+        AstCond* const condp = new AstCond{fl, isThisp, thisMemberp, nodep};
+        condp->user1(true);
+        relinker.relink(condp);
+    }
     void markMembers(const AstClass* nodep) {
         for (const AstClass* classp = nodep; classp;
              classp = classp->extendsp() ? classp->extendsp()->classp() : nullptr) {
@@ -971,6 +1001,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
             }
         } else {
             nodep->user2p(m_modp);
+            if (!nodep->user1()) readThisMember(nodep);
         }
     }
     void visit(AstNodeModule* nodep) override {
@@ -2997,6 +3028,7 @@ public:
             classp->foreachMember([&](AstClass* const ownerClassp, AstConstraint* const constrp) {
                 constrp->foreach([&](AstMemberRef* const memberRefp) {
                     AstVar* const varp = memberRefp->varp();
+                    if (!memberRefp->user1()) return;  // A state read
                     if (VN_IS(varp->dtypep()->skipRefp(), ClassRefDType)) return;
                     if (VN_AS(varp->user2p(), NodeModule) != ownerClassp) return;
                     if (!varp->user3()) varp->user3(true);
