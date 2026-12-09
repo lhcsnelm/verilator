@@ -1196,11 +1196,7 @@ uint64_t V3Number::toUQuad() const VL_MT_SAFE {
     // We allow wide numbers that represent values <= 64 bits
     if (isDouble()) return static_cast<uint64_t>(toDouble());
     for (int i = 2; i < words(); ++i) {
-        if (VL_UNCOVERABLE(m_data.num()[i].m_value)) {
-            v3error("Value too wide for 64-bits expected in this context "  // LCOV_EXCL_LINE
-                    << *this);
-            break;  // LCOV_EXCL_LINE
-        }
+        UASSERT(!m_data.num()[i].m_value, "Value too wide for 64-bits " << *this);
     }
     if (width() <= 32) return (static_cast<uint64_t>(toUInt()));
     return ((static_cast<uint64_t>(m_data.num()[1].m_value) << 32ULL)

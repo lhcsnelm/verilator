@@ -3715,7 +3715,7 @@ statement_item<nodeStmtp>:          // IEEE: statement_item
         |       yP_MINUSGT expr ';'
                         { $$ = new AstFireEvent{$1, $2, false}; }
         |       yP_MINUSGTGT delay_or_event_controlE expr ';'
-                        { $$ = new AstFireEvent{$1, $3, true}; }
+                        { $$ = new AstFireEvent{$1, $3, true, $2}; }
         //
         // do/for/forever/while loops all modelled as AstLoop
         |       yDO stmt yWHILE '(' expr ')' ';'
@@ -5139,11 +5139,11 @@ expr<nodeExprp>:                // IEEE: part of expression/constant_expression/
         |       ~l~expr yP_NOR ~r~expr
                         { $$ = new AstNot{$2, new AstOr{$2, $1, $3}};
                           $2->v3error("Syntax error: '~|' is not a 'nor' binary operator, but a unary '~ |'"
-                                      << YYNEWLINE << $<fl>1->warnMore() << "... Suggest '~ (... | ...)'"); }
+                                      << YYNEWLINE << $2->warnMore() << "... Suggest '~ (... | ...)'"); }
         |       ~l~expr yP_NAND ~r~expr
                         { $$ = new AstNot{$2, new AstAnd{$2, $1, $3}};
                           $2->v3error("Syntax error: '~&' is not a 'nand' binary operator, but a unary '~ &'"
-                                      << YYNEWLINE << $<fl>1->warnMore() << "... Suggest '~ (... & ...)'"); }
+                                      << YYNEWLINE << $2->warnMore() << "... Suggest '~ (... & ...)'"); }
         |       ~l~expr yP_SLEFT ~r~expr                { $$ = new AstShiftL{$2, $1, $3}; }
         |       ~l~expr yP_SRIGHT ~r~expr               { $$ = new AstShiftR{$2, $1, $3}; }
         |       ~l~expr yP_SSRIGHT ~r~expr              { $$ = new AstShiftRS{$2, $1, $3}; }

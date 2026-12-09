@@ -364,16 +364,16 @@ private:
         }
         m_initialps.clear();
         // IEEE 1800-2023 8.7: initialize properties after super.new
-        AstNodeStmt* initp = nullptr;
+        if (m_superNewp) {
+            if (insertp) m_superNewp->addNextHere(insertp);
+        } else {
+            m_ctorp->prependStmtsp(insertp);
+        }
+        // Reset before super.new, keeping writes by virtual methods the base constructor calls
         if (!nodep->isInterfaceClass() && !m_ctorp->taskPublic()) {
             const string stmt = VIdProtect::protect("_ctor_var_reset") + "(vlSymsp);";
-            initp = new AstCStmt{m_ctorp->fileline(), stmt, VCStmtType::CTOR_VAR_RESET_CALL};
-        }
-        initp = AstNode::addNextNull(initp, insertp);
-        if (m_superNewp) {
-            if (initp) m_superNewp->addNextHere(initp);
-        } else {
-            m_ctorp->prependStmtsp(initp);
+            m_ctorp->prependStmtsp(
+                new AstCStmt{m_ctorp->fileline(), stmt, VCStmtType::CTOR_VAR_RESET_CALL});
         }
     }
     void visit(AstStmtExpr* nodep) override {
@@ -495,7 +495,7 @@ class TaskVisitor final : public VNVisitor {
     AstTopScope* const m_topScopep = v3Global.rootp()->topScopep();  // The AstTopScope
     AstScope* m_scopep = nullptr;  // Current scope
     AstNode* m_insStmtp = nullptr;  // Where to insert statement
-    AstForkItem* m_forkItemp = nullptr;  // Fork branch we are under
+    AstForkItem* m_forkItemp = nullptr;  // Current fork branch
     bool m_inSensesp = false;  // Are we under a senitem?
     V3UniqueNames m_forkTmpNames{"__Vforktask"};  // Names of variables local to a fork branch
     // Variables created by createVarScope, shared by instances
@@ -539,12 +539,19 @@ class TaskVisitor final : public VNVisitor {
     // Create variable for 'invarp' of the call 'refp', named after the called task and 'suffix'
     AstVarScope* createVarScope(const AstNodeFTaskRef* refp, AstVar* invarp,
                                 const std::string& suffix) {
-        // A fork branch may run as several processes at once, each with its own automatic
-        // variables, which are local to the branch so later passes keep one per process
-        if (m_forkItemp && invarp->lifetime().isAutomatic()) {
+        // Each process of the branch needs its own variable, so make it a local of the branch,
+        // which becomes a local of the forked process. So for automatic variables of other calls
+        // under a branch, which may run as several processes at once. A module temporary, such as
+        // the target V3Unknown makes for an out-of-range write, stays a variable of the module, as
+        // a nonblocking assignment may write it, which it does outside the process.
+        const bool forkTask = refp->taskp()->forkTask();
+        if ((forkTask || (m_forkItemp && invarp->lifetime().isAutomatic()))
+            && invarp->varType() != VVarType::MODULETEMP) {
+            UASSERT_OBJ(m_forkItemp, refp, "Fork task called outside of its fork branch");
+            const std::string name = refp->taskp()->shortName() + suffix;
             AstVar* const newvarp
                 = new AstVar{invarp->fileline(), VVarType::BLOCKTEMP,
-                             m_forkTmpNames.get(refp->taskp()->shortName() + suffix), invarp};
+                             forkTask ? "__Vtask_" + name : m_forkTmpNames.get(name), invarp};
             newvarp->funcLocal(true);
             newvarp->propagateAttrFrom(invarp);
             newvarp->isInternal(true);
@@ -2362,6 +2369,11 @@ class TaskVisitor final : public VNVisitor {
             VL_DO_DANGLING(refp->deleteTree(), refp);
         }
     }
+    void visit(AstForkItem* nodep) override {
+        VL_RESTORER(m_forkItemp);
+        m_forkItemp = nodep;
+        iterateChildren(nodep);
+    }
     void visit(AstForeach* nodep) override {  // LCOV_EXCL_LINE
         nodep->v3fatalSrc(
             "Foreach statements should have been converted to while statements in V3Begin.cpp");
@@ -2376,11 +2388,6 @@ class TaskVisitor final : public VNVisitor {
         m_insStmtp = nodep;
         iterateChildren(nodep);
         if (!nodep->exprp()) VL_DO_DANGLING(nodep->unlinkFrBack()->deleteTree(), nodep);
-    }
-    void visit(AstForkItem* nodep) override {
-        VL_RESTORER(m_forkItemp);
-        m_forkItemp = nodep;
-        iterateChildren(nodep);
     }
     void visit(AstSenItem* nodep) override {
         UASSERT_OBJ(!m_inSensesp, nodep, "Senitem under senitem?");

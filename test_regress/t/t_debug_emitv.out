@@ -460,6 +460,9 @@ module t;
             if (after_struct_packed) begin
                 $write("");
             end
+            if (((ps[2'h0])[2:0] == ONE)) begin
+                $write("");
+            end
             if (ascending_packed[$unsigned(2'((32'h3 
                                                - 32'sh2))) + 2
                 +:1]) begin
@@ -1582,6 +1585,20 @@ module t;
             killer = new(self());
         end
     end
+    initial begin
+        begin
+            fork
+            begin
+                begin : unnamedblk6
+                    int snapshot;
+                    snapshot = 32'sh1;
+                    #1;
+                    $display("fork snapshot %0d", snapshot);
+                end
+            end
+            join_none
+        end
+    end
     Iface bound_iface ();
     enum logic [2:0] {
         ZERO = 3'h0,
@@ -1894,6 +1911,11 @@ module seq_event;
         ???? // FIREEVENT
         __VseqEvent_h794daa43__0end
 endmodule
+program pgm_reactive;
+initial begin
+    #1;
+end
+endprogram
 package escapes;
     typedef enum int{
         ESC_A = 32'h0,

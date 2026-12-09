@@ -711,6 +711,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
     void cloneNestedConstraintsRecurse(AstVarRef* rootVarRefp, AstClass* classp,
                                        const std::vector<AstVar*>& pathToClass,
                                        AstClass* targetClassp, ActiveSet& activeClasses) {
+        cloneObjectConstraints(rootVarRefp, pathToClass, classp, targetClassp);
         for (AstNode* const memberNodep : classp->memberspList()) {
             AstVar* const memberVarp = VN_CAST(memberNodep, Var);
             if (!memberVarp) continue;
@@ -724,7 +725,6 @@ class RandomizeMarkVisitor final : public VNVisitor {
 
             std::vector<AstVar*> newPath = pathToClass;
             newPath.push_back(memberVarp);
-            cloneObjectConstraints(rootVarRefp, newPath, nestedClassp, targetClassp);
             cloneNestedConstraintsRecurse(rootVarRefp, nestedClassp, newPath, targetClassp,
                                           activeClasses);
             activeClasses.erase(nestedClassp);
@@ -986,7 +986,6 @@ class RandomizeMarkVisitor final : public VNVisitor {
                 AstVarRef* rootVarRefp = new AstVarRef{nodep->fileline(), containingClassp,
                                                        memberVarp, VAccess::READ};
                 std::vector<AstVar*> emptyPath;
-                cloneObjectConstraints(rootVarRefp, emptyPath, memberClassp, classp);
                 // The owning class is seeded so a cycle back to it is not cloned again
                 ActiveSet activeClasses{classp, memberClassp};
                 cloneNestedConstraintsRecurse(rootVarRefp, memberClassp, emptyPath, classp,
@@ -3248,7 +3247,7 @@ AstFunc* V3Randomize::newSRandomFunc(VMemberMap& memberMap, AstClass* nodep) {
         funcp->classMethod(true);
         funcp->isVirtual(false);
         basep->addMembersp(funcp);
-        memberMap.insert(nodep, funcp);
+        memberMap.insert(basep, funcp);
         // For std::process, seed the per-process RNG via m_process->srandom()
         // For regular classes, seed the per-object RNG via __Vm_rng
         AstCStmt* const cstmtp = new AstCStmt{basep->fileline()};

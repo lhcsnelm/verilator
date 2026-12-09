@@ -58,6 +58,8 @@ void resumeAborted() VL_MT_UNSAFE_ONE {
 //======================================================================
 // VlCoroutineHandle:: Methods
 
+thread_local VlDelayScheduler* VlCoroutineHandle::t_reactivep = nullptr;
+
 void VlCoroutineHandle::destroy() {
     // Usually these coroutines should get resumed; we only need to clean up if we destroy a
     // model with some coroutines suspended
@@ -75,6 +77,8 @@ void VlCoroutineHandle::resume() {
     // main process
     if (VL_LIKELY(m_coro)) {
         VL_DEBUG_IF(VL_DBG_MSGF("             Resuming: "); dump(););
+        VlDelayScheduler* const prevReactivep = t_reactivep;
+        t_reactivep = m_reactivep;
         if (m_process) {  // If process state is managed with std::process
             if (m_process->isKilled()) {
                 m_coro.destroy();
@@ -95,7 +99,18 @@ void VlCoroutineHandle::resume() {
             VlProcess::currentp(nullptr);
             m_coro();
         }
+        t_reactivep = prevReactivep;
         m_coro = nullptr;
+    }
+}
+
+void VlCoroutineHandle::resumeOrDefer() {
+    if (!m_coro || m_reactivep == t_reactivep) {
+        resume();
+    } else if (m_reactivep) {
+        m_reactivep->deferReactive(std::move(*this));
+    } else {
+        t_reactivep->deferActive(std::move(*this));
     }
 }
 
@@ -123,7 +138,7 @@ void VlDelayScheduler::resume() {
     while (!m_queue.empty() && (m_queue.cbegin()->first == m_context.time())) {
         VlCoroutineHandle handle = std::move(m_queue.begin()->second);
         m_queue.erase(m_queue.begin());
-        handle.resume();
+        handle.resumeOrDefer();
         resumed = true;
         VerilatedEvalLoop::processResumed();
     }
@@ -151,6 +166,21 @@ void VlDelayScheduler::resumeZeroDelay() {
     m_zeroDelayesSwap.clear();
 }
 
+bool VlDelayScheduler::resumeReactive() {
+#ifdef VL_DEBUG
+    VL_DEBUG_IF(dump(); VL_DBG_MSGF("         Resuming Reactive region processes\n"););
+#endif
+    m_reactiveSwap.swap(m_reactive);
+    const bool resumed = !m_reactiveSwap.empty();
+    for (VlCoroutineHandle& handle : m_reactiveSwap) {
+        // Also called when only 'react' logic triggered, and threads may call $finish
+        if (VL_UNLIKELY(m_context.gotFinish())) break;
+        handle.resume();
+    }
+    m_reactiveSwap.clear();
+    return resumed;
+}
+
 uint64_t VlDelayScheduler::nextTimeSlot() const {
     if (!m_queue.empty()) return m_queue.cbegin()->first;
     if (m_zeroDelayed.empty())
@@ -160,10 +190,14 @@ uint64_t VlDelayScheduler::nextTimeSlot() const {
 
 #ifdef VL_DEBUG
 void VlDelayScheduler::dump() const {
-    if (m_queue.empty() && m_zeroDelayed.empty()) {
+    if (m_queue.empty() && m_zeroDelayed.empty() && m_reactive.empty()) {
         VL_DBG_MSGF("         No delayed processes:\n");
     } else {
         VL_DBG_MSGF("         Delayed processes:\n");
+        for (const auto& susp : m_reactive) {
+            VL_DBG_MSGF("             Awaiting Reactive region resumption: ");
+            susp.dump();
+        }
         for (const auto& susp : m_zeroDelayed) {
             VL_DBG_MSGF("             Awaiting #0-delayed resumption, "
                         "time () %" PRIu64 ": ",
@@ -193,7 +227,7 @@ void VlTriggerScheduler::resume(const char* eventDescription) {
         return;
     }
     if (!m_toResume.empty()) VerilatedEvalLoop::processResumed();
-    for (VlCoroutineHandle& coro : m_toResume) coro.resume();
+    for (VlCoroutineHandle& coro : m_toResume) coro.resumeOrDefer();
     m_toResume.clear();
 }
 
@@ -369,14 +403,14 @@ void VlDynamicTriggerScheduler::resume() {
     }
     if (!m_triggered.empty()) VerilatedEvalLoop::processResumed();
     if (std::is_sorted(m_triggeredWrites.begin(), m_triggeredWrites.end())) {
-        for (auto& coro : m_triggered) coro.resume();
+        for (auto& coro : m_triggered) coro.resumeOrDefer();
     } else {
         std::vector<size_t> order(m_triggered.size());
         std::iota(order.begin(), order.end(), 0);
         std::stable_sort(order.begin(), order.end(), [this](size_t a, size_t b) {
             return m_triggeredWrites[a] < m_triggeredWrites[b];
         });
-        for (const size_t i : order) m_triggered[i].resume();
+        for (const size_t i : order) m_triggered[i].resumeOrDefer();
     }
     m_triggered.clear();
     m_triggeredWrites.clear();
@@ -445,7 +479,7 @@ void VlForkSyncState::done(const char* filename, int lineno) {
     m_inDone = true;
     do {
         m_resumePending = false;
-        m_susp.resume();
+        m_susp.resumeOrDefer();
     } while (m_resumePending && m_inited && m_counter == 0);
     m_inDone = false;
 }
