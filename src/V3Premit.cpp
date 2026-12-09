@@ -57,11 +57,11 @@ class PremitVisitor final : public VNVisitor {
     bool m_inCons = false;  // Inside a NodeCons, so not the root of a value
 
     // METHODS
-    bool needsTemp(AstNodeExpr* nodep) {
+    bool needsTemp(AstNodeExpr* nodep, bool orString = false) {
         // Consider adding a temp for this expression.
         if (!m_stmtp) return false;  // Not under a statement
         if (nodep->user1SetOnce()) return false;  // Already processed
-        if (!nodep->isWide()) return false;  // Not wide
+        if (!nodep->isWide() && !(orString && nodep->isString())) return false;
         if (m_assignLhs) return false;  // This is an lvalue!
         UASSERT_OBJ(!VN_IS(nodep->firstAbovep(), ArraySel), nodep, "Should have been ignored");
         return true;
@@ -450,8 +450,9 @@ class PremitVisitor final : public VNVisitor {
     }
     void visit(AstCond* nodep) override {
         // Convert AstCond to AstIf in order to avoid evaluating
-        // sub-expressions in both branches unconditionally.
-        if (needsTemp(nodep)) {
+        // sub-expressions in both branches unconditionally. Also a string, as temporaries
+        // for its sub-expressions (see visit(AstSFormatF*)) must stay in its branch.
+        if (needsTemp(nodep, true)) {
             // Check if LHS variable could be used directly
             AstVarRef* const lRefp = isRhsOfAssignToVar(nodep);
             // If not, create a new temporary variable
