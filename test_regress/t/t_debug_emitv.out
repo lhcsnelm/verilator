@@ -1285,13 +1285,7 @@ module t;
     } __Vcg_illegal_defaults__option;
     endcovergroup
     int cg_set_values[$];
-    cg_set_values = 
-    ???? // CONSQUEUE
-
-    ???? // CONSQUEUEITEM
-    32'sh1
-    ???? // CONSQUEUEITEM
-    32'sh2;
+    cg_set_values = '{32'sh1, 32'sh2};
     covergroup cg_forms;
     bit [3:0]  value;
     function new();
@@ -1855,7 +1849,7 @@ class \Cls.c__Tzc7cce3e0_P2 ;
     endfunction
 endclass
 package __Vconstpool;
-    const string CONSARRAY_0[1:0] = '{0:"ZERO", 1:"ONE"};
+    const string CONSARRAY_0[1:0] = '{0:"ZERO", 1:"ONE", default:""};
 endpackage
 interface Iface;
     input logic clk;
@@ -2214,13 +2208,8 @@ package std;
                         disable label14;
                     end
                 end
-                m_queue.push_back(
-                    ???? // CONSSTRUCT
-
-                    ???? // CONSSTRUCTITEM
-                    self()
-                    ???? // CONSSTRUCTITEM
-                    keyCount);
+                m_queue.push_back('{proc:self(), reqKeys:
+                                  keyCount});
                 while (((m_queue[32'sh0]).proc != self())) begin
                     begin
                         wait((((m_queue[32'sh0]).proc.status() 

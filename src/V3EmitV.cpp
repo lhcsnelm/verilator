@@ -1055,16 +1055,51 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
         }
         puts(")");
     }
-    void visit(AstConsArray* nodep) override {
+    // An assignment pattern, of its items, then any default
+    void visitCons(AstNodeCons* nodep, AstNodeConsItem* itemsp, AstNodeExpr* defaultp) {
         putfs(nodep, "'{");
-        for (const AstConsArrayItem* itemp = nodep->itemsp(); itemp;
-             itemp = VN_AS(itemp->nextp(), ConsArrayItem)) {
-            if (itemp != nodep->itemsp()) putbs(", ");
-            puts(cvtToStr(itemp->index()));
-            puts(":");
-            iterateConst(itemp->valuep());
+        for (AstNode* itemp = itemsp; itemp; itemp = itemp->nextp()) {
+            if (itemp != itemsp) putbs(", ");
+            iterateConst(itemp);
+        }
+        if (defaultp) {
+            if (itemsp) putbs(", ");
+            puts("default:");
+            iterateConst(defaultp);
         }
         puts("}");
+    }
+    void visit(AstConsArray* nodep) override {
+        visitCons(nodep, nodep->itemsp(), nodep->defaultp());
+    }
+    void visit(AstConsAssoc* nodep) override {
+        visitCons(nodep, nodep->itemsp(), nodep->defaultp());
+    }
+    void visit(AstConsDynArray* nodep) override {
+        visitCons(nodep, nodep->itemsp(), nodep->defaultp());
+    }
+    void visit(AstConsQueue* nodep) override {
+        visitCons(nodep, nodep->itemsp(), nodep->defaultp());
+    }
+    void visit(AstConsStruct* nodep) override { visitCons(nodep, nodep->itemsp(), nullptr); }
+    void visit(AstConsWildcard* nodep) override {
+        visitCons(nodep, nodep->itemsp(), nodep->defaultp());
+    }
+    void visit(AstConsArrayItem* nodep) override {
+        puts(cvtToStr(nodep->index()) + ":");
+        iterateConst(nodep->valuep());
+    }
+    void visit(AstConsStructItem* nodep) override {
+        puts(nodep->memberp()->prettyName() + ":");
+        iterateConst(nodep->valuep());
+    }
+    // An item of another pattern, with its key if any
+    void visit(AstNodeConsItem* nodep) override {
+        if (AstNode* const keyp = nodep->op1p()) {
+            iterateConst(keyp);
+            puts(":");
+        }
+        iterateConst(nodep->valuep());
     }
     void visit(AstCond* nodep) override {
         putbs("(");
