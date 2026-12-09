@@ -3568,20 +3568,31 @@ class SolverSmtLowering final : public V3SolverLowering {
         }
         return sizeVarp;
     }
-    // Build a size >= 0 constraint expression (signed int size must be non-negative).
-    // Returns a new AstConstraintExpr with user1 bits set for solver visibility.
-    AstConstraintExpr* createSizeGteZeroConstraint(FileLine* const fl, AstVar* const sizeVarp,
-                                                   AstNodeExpr* derefFromp = nullptr) {
-        AstNodeExpr* sizeNodeExprp = nullptr;
-        if (derefFromp) {
-            sizeNodeExprp = buildMemberRefExprp(derefFromp, sizeVarp);
-        } else {
-            sizeNodeExprp = new AstVarRef{fl, sizeVarp, VAccess::READ};
+    // Build the constraint keeping the size variable of array arrVarp to the sizes the array
+    // can have: non-negative, as the variable is a signed int, and for a bounded queue at most
+    // its bound + 1 (IEEE 1800-2023 7.10.5). Returns a new AstConstraintExpr with user1 bits
+    // set for solver visibility.
+    AstConstraintExpr* createSizeRangeConstraint(FileLine* const fl, AstVar* const sizeVarp,
+                                                 const AstVar* const arrVarp,
+                                                 AstNodeExpr* derefFromp = nullptr) {
+        const auto newSizeRefp = [&]() {
+            AstNodeExpr* const refp = derefFromp ? buildMemberRefExprp(derefFromp, sizeVarp)
+                                                 : new AstVarRef{fl, sizeVarp, VAccess::READ};
+            refp->user1(true);
+            return refp;
+        };
+        AstNodeExpr* rangep = new AstGteS{fl, newSizeRefp(), new AstConst{fl, 0}};
+        rangep->user1(true);
+        const AstQueueDType* const queueDtp = VN_CAST(arrVarp->dtypep()->skipRefp(), QueueDType);
+        if (queueDtp && queueDtp->boundp()) {
+            AstNodeExpr* const maxp
+                = new AstLteS{fl, newSizeRefp(),
+                              new AstConst{fl, static_cast<uint32_t>(queueDtp->boundConst() + 1)}};
+            maxp->user1(true);
+            rangep = new AstLogAnd{fl, rangep, maxp};
+            rangep->user1(true);
         }
-        sizeNodeExprp->user1(true);
-        AstGteS* const sizeGtep = new AstGteS{fl, sizeNodeExprp, new AstConst{fl, 0}};
-        sizeGtep->user1(true);
-        return new AstConstraintExpr{fl, sizeGtep};
+        return new AstConstraintExpr{fl, rangep};
     }
     // Returns MemberRef chain, with deepest VarRef being reference to deepestVarp
     AstNodeExpr* buildMemberRefExprp(AstNodeExpr* exprp, AstVar* deepestVarp) {
@@ -3607,9 +3618,9 @@ class SolverSmtLowering final : public V3SolverLowering {
     // Replace sizep, the '.size()' of a dynamic array or queue reached through object handles,
     // as 's.arr.size()', with the array's size variable. The first time sizeRefs meets the
     // array, records the variable there and returns the statement resizing the array to it,
-    // with the constraint keeping it non-negative in gtep.
+    // with the constraint keeping it to the array's sizes in rangep.
     AstNodeStmt* lowerHandleSizep(AstCMethodHard* const sizep, HandleSizeRefs& sizeRefs,
-                                  AstConstraintExpr*& gtep) {
+                                  AstConstraintExpr*& rangep) {
         FileLine* const fl = sizep->fileline();
         AstMemberRef* const arrRefp = VN_AS(sizep->fromp(), MemberRef);
         AstVar* const arrVarp = arrRefp->varp();
@@ -3622,7 +3633,7 @@ class SolverSmtLowering final : public V3SolverLowering {
         if (!templatep) {
             templatep = arrRefp->cloneTree(false);
             pushDeletep(templatep);
-            gtep = createSizeGteZeroConstraint(fl, sizeVarp, arrRefp);
+            rangep = createSizeRangeConstraint(fl, sizeVarp, arrVarp, arrRefp);
             AstCMethodHard* const callp
                 = new AstCMethodHard{fl, buildMemberRefExprp(arrRefp, arrVarp),
                                      VCMethod::DYN_RESIZE, buildMemberRefExprp(arrRefp, sizeVarp)};
@@ -4545,11 +4556,11 @@ public:
                 || nodep->method() == VCMethod::DYN_SIZE)) {
             AstClass* const classp = VN_AS(modp, Class);
             if (nodep->method() == VCMethod::DYN_SIZE && SmtUtil::isHandleChain(nodep->fromp())) {
-                AstConstraintExpr* gtep = nullptr;
+                AstConstraintExpr* rangep = nullptr;
                 if (AstNodeStmt* const resizep
-                    = lowerHandleSizep(nodep, m_handleSizeRefs[classp], gtep)) {
+                    = lowerHandleSizep(nodep, m_handleSizeRefs[classp], rangep)) {
                     getCreateResizerTaskp(classp, constrp)->addStmtsp(resizep);
-                    constrp->addItemsp(gtep);
+                    constrp->addItemsp(rangep);
                 }
                 return;
             }
@@ -4576,9 +4587,8 @@ public:
                         ->addStmtsp(new AstStmtExpr{fl, resizep});
                 }
 
-                // Since size variable is signed int, we need additional constraint
-                // to make sure it is always >= 0.
-                constrp->addItemsp(createSizeGteZeroConstraint(fl, sizeVarp));
+                // Keep the size variable to the sizes the array can have
+                constrp->addItemsp(createSizeRangeConstraint(fl, sizeVarp, queueVarp));
             }
             AstVarRef* const sizeVarRefp = new AstVarRef{fl, VN_AS(sizeVarp->user2p(), NodeModule),
                                                          sizeVarp, VAccess::READ};
@@ -4876,10 +4886,10 @@ public:
                 // Do not randomize associative array size (IEEE 18.4)
                 if (VN_IS(arrVarp->dtypep()->skipRefp(), AssocArrayDType)) continue;
                 if (SmtUtil::isHandleChain(rootExprp)) {
-                    AstConstraintExpr* gtep = nullptr;
+                    AstConstraintExpr* rangep = nullptr;
                     if (AstNodeStmt* const resizep
-                        = lowerHandleSizep(methodp, handleSizeRefs, gtep)) {
-                        capturedTreep->addNext(gtep);
+                        = lowerHandleSizep(methodp, handleSizeRefs, rangep)) {
+                        capturedTreep->addNext(rangep);
                         resizeStmtsp = AstNode::addNext(resizeStmtsp, resizep);
                     }
                     continue;
@@ -4896,8 +4906,9 @@ public:
                 if (allSizeArrays.insert(arrVarp)) {
                     AstNodeExpr* const resizeVarRefp = buildMemberRefExprp(rootExprp, arrVarp);
                     AstNodeExpr* const sizeExprp = buildMemberRefExprp(rootExprp, sizeVarp);
-                    // Append size >= 0 constraint so ConstraintExprVisitor processes it
-                    capturedTreep->addNext(createSizeGteZeroConstraint(fl, sizeVarp, rootExprp));
+                    // Append the size range constraint so ConstraintExprVisitor processes it
+                    capturedTreep->addNext(
+                        createSizeRangeConstraint(fl, sizeVarp, arrVarp, rootExprp));
                     AstCMethodHard* const resizep
                         = new AstCMethodHard{fl, resizeVarRefp, VCMethod::DYN_RESIZE, sizeExprp};
                     resizep->dtypep(methodp->findVoidDType());
@@ -5098,7 +5109,7 @@ public:
                 randomizeFuncp->addDeclsp(sizeVarp);
                 arrVarp->user4p(sizeVarp);
                 arrays.push_back(arrVarp);
-                capturedTreep->addNext(createSizeGteZeroConstraint(fl, sizeVarp));
+                capturedTreep->addNext(createSizeRangeConstraint(fl, sizeVarp, arrVarp));
             }
             AstVarRef* const sizeRefp
                 = new AstVarRef{fl, VN_AS(arrVarp->user4p(), Var), VAccess::READ};
