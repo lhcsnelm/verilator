@@ -179,19 +179,49 @@ public:
         const AstBasicDType* const basicp = VN_CAST(dtypep, BasicDType);
         return basicp && basicp->isDouble();
     }
-    // Condition that the class handles chainp passes through, outermost first, are not null,
-    // or nullptr if it passes through none: a null rand object handle has nothing to randomize
+    // The class of the member refp selects if derived from the class of the handle it selects
+    // it through, as a constraint of the derived class does (see V3Randomize), else nullptr
+    static AstClass* downcastClassp(const AstMemberRef* refp) {
+        const AstClassRefDType* const dtp
+            = VN_CAST(refp->fromp()->dtypep()->skipRefp(), ClassRefDType);
+        AstClass* const classp = VN_CAST(refp->varp()->user2p(), Class);
+        if (!dtp || !classp || AstClass::isClassExtendedFrom(dtp->classp(), classp)) {
+            return nullptr;
+        }
+        return classp;
+    }
+    // Condition that the class handles chainp passes through, outermost first, are not null, and
+    // to objects with the members it selects, or nullptr if it passes through none: a null rand
+    // object handle has nothing to randomize
     static AstNodeExpr* newHandlesNotNullp(AstNodeExpr* chainp) {
         AstNodeExpr* condp = nullptr;
+        const auto prepend = [&](AstNodeExpr* testp) {
+            condp = condp ? new AstLogAnd{testp->fileline(), testp, condp} : testp;
+        };
         for (; chainp;
              chainp = VN_IS(chainp, MemberRef) ? VN_AS(chainp, MemberRef)->fromp() : nullptr) {
-            if (!VN_IS(chainp->dtypep()->skipRefp(), ClassRefDType)) continue;
             FileLine* const fl = chainp->fileline();
-            AstNodeExpr* const neqp
-                = new AstNeq{fl, chainp->cloneTree(false), new AstConst{fl, AstConst::Null{}}};
-            condp = condp ? new AstLogAnd{fl, neqp, condp} : neqp;
+            if (VN_IS(chainp->dtypep()->skipRefp(), ClassRefDType)) {
+                prepend(
+                    new AstNeq{fl, chainp->cloneTree(false), new AstConst{fl, AstConst::Null{}}});
+            }
+            const AstMemberRef* const refp = VN_CAST(chainp, MemberRef);
+            if (AstClass* const classp = refp ? downcastClassp(refp) : nullptr) {
+                prepend(V3Randomize::newIsAp(classp, refp->fromp()->cloneTree(false)));
+            }
         }
         return condp;
+    }
+    // Classes derived from classp, at any depth
+    static std::vector<AstClass*> derivedClassps(const AstClass* classp) {
+        std::vector<AstClass*> derivedps;
+        if (!classp->isExtended()) return derivedps;
+        v3Global.rootp()->foreach([&](AstClass* const derivedp) {
+            if (derivedp != classp && AstClass::isClassExtendedFrom(derivedp, classp)) {
+                derivedps.push_back(derivedp);
+            }
+        });
+        return derivedps;
     }
     // The bit set while a randomize() with solves the size it resizes array arrVarp to, telling
     // the constraints to leave out the array's reductions, which see its old elements
@@ -1142,9 +1172,10 @@ class ConstraintExprVisitor final : public VNVisitor {
                                       AstNodeModule* const classOrPackagep, AstVar* const varp,
                                       AstIf* const ifNonNullp) const {
         FileLine* const fl = varp->fileline();
-        for (const AstClass* cp = elemClassp; cp;
-             cp = cp->extendsp() ? cp->extendsp()->classp() : nullptr) {
-            for (AstNode* const mnodep : cp->memberspList()) {
+        // The registrations of the members classp declares
+        const auto newRegistrationsp = [&](const AstClass* const classp) {
+            AstNodeStmt* stmtsp = nullptr;
+            for (AstNode* const mnodep : classp->memberspList()) {
                 AstVar* const memberVarp = VN_CAST(mnodep, Var);
                 if (!memberVarp || !memberVarp->rand().isRandomizable()) continue;
                 AstNodeDType* const elemDtp = SmtUtil::arrayElementDTypep(memberVarp->dtypep());
@@ -1170,7 +1201,21 @@ class ConstraintExprVisitor final : public VNVisitor {
                     new AstSFormatF{fl, nameFmt + "." + memberVarp->name(), false, argsp});
                 writeVarp->addPinsp(
                     new AstConst{fl, AstConst::Unsized64{}, writeVarDimensions(memberVarp)});
-                ifNonNullp->addThensp(SmtUtil::makeRegistrationStmts(writeVarp));
+                stmtsp = AstNode::addNext(stmtsp, SmtUtil::makeRegistrationStmts(writeVarp));
+            }
+            return stmtsp;
+        };
+        for (const AstClass* cp = elemClassp; cp;
+             cp = cp->extendsp() ? cp->extendsp()->classp() : nullptr) {
+            if (AstNodeStmt* const stmtsp = newRegistrationsp(cp)) ifNonNullp->addThensp(stmtsp);
+        }
+        // Those of a class derived from the elements' class, for an object of it
+        for (AstClass* const derivedp : SmtUtil::derivedClassps(elemClassp)) {
+            if (AstNodeStmt* const stmtsp = newRegistrationsp(derivedp)) {
+                AstNodeExpr* const elemp
+                    = newElementp(varp, classOrPackagep, idxVarps, VAccess::READ);
+                ifNonNullp->addThensp(
+                    new AstIf{fl, V3Randomize::newIsAp(derivedp, elemp), stmtsp});
             }
         }
     }
@@ -1277,7 +1322,7 @@ class ConstraintExprVisitor final : public VNVisitor {
                                AstNodeModule* const classp, AstBegin* initp) {
         // A sub-object's variable is registered only while the handles reaching it are set
         if (AstNodeExpr* const condp
-            = memberRefp ? SmtUtil::newHandlesNotNullp(memberRefp->fromp()) : nullptr) {
+            = memberRefp ? SmtUtil::newHandlesNotNullp(memberRefp) : nullptr) {
             AstBegin* const blockp = new AstBegin{varp->fileline(), "", nullptr, false};
             initp->addStmtsp(new AstIf{varp->fileline(), condp, blockp});
             initp = blockp;

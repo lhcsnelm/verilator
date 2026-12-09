@@ -883,10 +883,23 @@ public:
         emitCCallArgs(nodep, nodep->selfPointerProtect(m_useSelfForThis),
                       m_cfuncp->needsVlProcess());
     }
+    // Whether handle fromp is to be cast to classp, derived from its class, as a constraint of the
+    // derived class reaches the object's members (see V3Randomize)
+    static bool isDowncast(const AstNodeExpr* fromp, const AstClass* classp) {
+        const AstClassRefDType* const dtp = VN_CAST(fromp->dtypep()->skipRefp(), ClassRefDType);
+        return dtp && classp && !AstClass::isClassExtendedFrom(dtp->classp(), classp);
+    }
+    // Emit handle fromp as one to an object of classp, null if the object is not of it
+    void emitHandleTo(AstNodeExpr* fromp, const AstClass* classp) {
+        iterateConst(fromp);
+        if (isDowncast(fromp, classp)) {
+            puts(".dynamicCast<" + EmitCUtil::prefixNameProtect(classp) + ">()");
+        }
+    }
     void visit(AstCMethodCall* nodep) override {
         const AstCFunc* const funcp = nodep->funcp();
         UASSERT_OBJ(!funcp->isLoose(), nodep, "Loose method called via AstCMethodCall");
-        iterateConst(nodep->fromp());
+        emitHandleTo(nodep->fromp(), VN_CAST(EmitCParentModule::get(funcp), Class));
         putnbs(nodep, "->");
         if (nodep->superReference()) {
             // Super call, so the base implementation is used rather than the override
@@ -1790,6 +1803,10 @@ public:
         // Extending a value of the same word width is just a NOP.
         if (const AstClassRefDType* const classDtypep
             = VN_CAST(nodep->dtypep()->skipRefp(), ClassRefDType)) {
+            if (isDowncast(nodep->lhsp(), classDtypep->classp())) {
+                emitHandleTo(nodep->lhsp(), classDtypep->classp());
+                return;
+            }
             putns(nodep, "(" + classDtypep->cType("", false, false) + ")(");
         } else if (nodep->size() <= VL_BYTESIZE) {
             putns(nodep, "(::CData)(");
@@ -1825,7 +1842,7 @@ public:
         const bool dereferenceCovergroupRef
             = varp->covergroupRefMember() && nodep->access().isReadOrRW();
         if (dereferenceCovergroupRef) putnbs(nodep, "(*");
-        iterateAndNextConstNull(nodep->fromp());
+        emitHandleTo(nodep->fromp(), VN_CAST(EmitCParentModule::get(varp), Class));
         putnbs(nodep, "->");
         if (varp->isIfaceRef()) {
             // varp is the __Viftop companion (e.g. "tx__Viftop"); use the
