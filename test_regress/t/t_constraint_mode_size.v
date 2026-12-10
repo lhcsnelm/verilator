@@ -28,13 +28,42 @@ class Derived extends Item;
   constraint derived_c {q.size() == 7;}
 endclass
 
+class Inner;
+  rand bit [7:0] q[$];
+endclass
+
+class Outer;
+  rand Inner h;
+  constraint h_lo_c {h.q.size() > 1;}
+  constraint h_hi_c {h.q.size() < 6;}
+  function new;
+    h = new;
+  endfunction
+endclass
+
+class SizedInner;
+  rand bit [7:0] q[$];
+  constraint q_c {q.size() inside {[2 : 10]};}
+endclass
+
+class SizedOuter;
+  rand SizedInner h;
+  function new;
+    h = new;
+  endfunction
+endclass
+
 module t;
   initial begin
     Item it;
     Derived dr;
+    Outer ou;
+    SizedOuter so;
     int ok;
     it = new;
     dr = new;
+    ou = new;
+    so = new;
 
     // Test: the only constraint naming the size is off
     it.q = '{1, 2, 3};
@@ -90,6 +119,44 @@ module t;
       `checkd(ok, 1);
       `checkd(dr.q.size(), 7);
     end
+
+    // Test: constraints naming the size through a handle are off
+    ou.h_lo_c.constraint_mode(0);
+    repeat (20) begin
+      ok = ou.randomize();
+      `checkd(ok, 1);
+      `checkd(ou.h.q.size() inside {[0 : 5]}, 1);
+    end
+    ou.h.q = '{1, 2, 3};
+    ou.h_hi_c.constraint_mode(0);
+    repeat (20) begin
+      ok = ou.randomize();
+      `checkd(ok, 1);
+      `checkd(ou.h.q.size(), 3);
+    end
+    ok = ou.randomize() with {h.q.size() == 4;};
+    `checkd(ok, 1);
+    `checkd(ou.h.q.size(), 4);
+    ok = ou.randomize();
+    `checkd(ok, 1);
+    `checkd(ou.h.q.size(), 4);
+    ou.h_lo_c.constraint_mode(1);
+    ou.h_hi_c.constraint_mode(1);
+    ou.h.q = '{1};
+    repeat (20) begin
+      ok = ou.randomize();
+      `checkd(ok, 1);
+      `checkd(ou.h.q.size() inside {[2 : 5]}, 1);
+    end
+
+    // Test: a rand object's constraint names the size
+    so.h.q = '{1};
+    ok = so.randomize();
+    `checkd(ok, 1);
+    `checkd(so.h.q.size() inside {[2 : 10]}, 1);
+    so.h = null;
+    ok = so.randomize();
+    `checkd(ok, 1);
 
     $write("*-* All Finished *-*\n");
     $finish;

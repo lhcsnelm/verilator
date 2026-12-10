@@ -3546,30 +3546,50 @@ class SolverSmtLowering final : public V3SolverLowering {
         if (AstVar* const varp = VN_CAST(m_memberMap.findMember(classp, name), Var)) return varp;
         return newMemberVarp(classp, name, arrVarp->findBitDType());
     }
-    AstNodeStmt* newSetSizeNamedp(FileLine* const fl, AstVar* const arrVarp, const bool named) {
-        return new AstAssign{fl,
-                             newMemberRefp(fl, getCreateSizeNamedVarp(arrVarp), VAccess::WRITE),
-                             new AstConst{fl, AstConst::BitTrue{}, named}};
+    // That bit of the object holding the array arrRefp, a VarRef or a MemberRef through handles,
+    // references
+    AstNodeExpr* newSizeNamedRefp(AstNodeExpr* const arrRefp) {
+        const AstMemberRef* const memberRefp = VN_CAST(arrRefp, MemberRef);
+        AstVar* const arrVarp = memberRefp ? memberRefp->varp() : VN_AS(arrRefp, VarRef)->varp();
+        return buildMemberRefExprp(arrRefp, getCreateSizeNamedVarp(arrVarp));
+    }
+    // Set it, where no handle on the way is null
+    AstNodeStmt* newSetSizeNamedp(AstNodeExpr* const arrRefp, const bool named) {
+        FileLine* const fl = arrRefp->fileline();
+        AstNodeStmt* const setp = new AstAssign{fl, newSizeNamedRefp(arrRefp),
+                                                new AstConst{fl, AstConst::BitTrue{}, named}};
+        AstNodeExpr* const notNullp = SmtUtil::newHandlesNotNullp(arrRefp);
+        return notNullp ? new AstIf{fl, notNullp, setp} : setp;
     }
     // After the setups of classp's constraints, pin the size variable of each array they name the
-    // size of to the array's size where no setup named it, and clear the bits the setups set
+    // size of, also through handles, to the array's size where no setup named it, and clear the
+    // bits the setups set
     void addUnnamedSizePins(AstClass* const classp, AstTask* const setupAllTaskp,
                             AstVar* const genp) {
         FileLine* const fl = classp->fileline();
+        // Pin the size variable sizeName of the array arrRefp references
+        const auto addPin = [&](AstNodeExpr* const arrRefp, const std::string& sizeName) {
+            AstNodeStmt* const clearp = newSetSizeNamedp(arrRefp, false);
+            AstNodeExpr* const unnamedp = new AstLogNot{fl, newSizeNamedRefp(arrRefp)};
+            AstNodeExpr* const notNullp = SmtUtil::newHandlesNotNullp(arrRefp);
+            AstCMethodHard* const sizep = new AstCMethodHard{fl, arrRefp, VCMethod::DYN_SIZE};
+            sizep->dtypeSetInt();
+            AstNodeStmt* pinp = new AstIf{fl, unnamedp, newPinp(fl, genp, sizeName, sizep)};
+            if (notNullp) pinp = new AstIf{fl, notNullp, pinp};
+            setupAllTaskp->addStmtsp(pinp);
+            setupAllTaskp->addStmtsp(clearp);
+        };
         VInsertionSet<AstVar*> arrays;
         for (AstClass* cp = classp; cp; cp = cp->extendsp() ? cp->extendsp()->classp() : nullptr) {
             const auto it = m_namedSizeArrays.find(cp);
             if (it != m_namedSizeArrays.end()) arrays.insert(it->second.begin(), it->second.end());
         }
         for (AstVar* const arrVarp : arrays) {
-            AstCMethodHard* const sizep = new AstCMethodHard{
-                fl, newMemberRefp(fl, arrVarp, VAccess::READ), VCMethod::DYN_SIZE};
-            sizep->dtypeSetInt();
-            AstVar* const namedVarp = getCreateSizeNamedVarp(arrVarp);
-            setupAllTaskp->addStmtsp(
-                new AstIf{fl, new AstLogNot{fl, newMemberRefp(fl, namedVarp, VAccess::READ)},
-                          newPinp(fl, genp, VN_AS(arrVarp->user4p(), Var)->name(), sizep)});
-            setupAllTaskp->addStmtsp(newSetSizeNamedp(fl, arrVarp, false));
+            addPin(newMemberRefp(fl, arrVarp, VAccess::READ),
+                   VN_AS(arrVarp->user4p(), Var)->name());
+        }
+        for (const auto& nameRef : collectHandleSizeRefs(classp)) {
+            addPin(nameRef.second->cloneTree(false), nameRef.first);
         }
     }
     // Task resizing the arrays constrp sizes
@@ -3665,9 +3685,9 @@ class SolverSmtLowering final : public V3SolverLowering {
         return resExprp;
     }
     // Replace sizep, the '.size()' of a dynamic array or queue reached through object handles,
-    // as 's.arr.size()', with the array's size variable. The first time sizeRefs meets the
-    // array, records the variable there and returns the statement resizing the array to it,
-    // with the constraint keeping it to the array's sizes in rangep.
+    // as 's.arr.size()', with the array's size variable, setting rangep to the constraint
+    // keeping the variable to the array's sizes. The first time sizeRefs meets the array,
+    // records the variable there and returns the statement resizing the array to it.
     AstNodeStmt* lowerHandleSizep(AstCMethodHard* const sizep, HandleSizeRefs& sizeRefs,
                                   AstConstraintExpr*& rangep) {
         FileLine* const fl = sizep->fileline();
@@ -3678,11 +3698,11 @@ class SolverSmtLowering final : public V3SolverLowering {
                                                     sizep->findIntDType(), wasCreated);
         AstMemberRef* const sizeRefp = VN_AS(buildMemberRefExprp(arrRefp, sizeVarp), MemberRef);
         AstMemberRef*& templatep = sizeRefs[SmtUtil::buildMemberPath(sizeRefp)];
+        rangep = createSizeRangeConstraint(fl, sizeVarp, arrVarp, arrRefp);
         AstNodeStmt* resizep = nullptr;
         if (!templatep) {
             templatep = arrRefp->cloneTree(false);
             pushDeletep(templatep);
-            rangep = createSizeRangeConstraint(fl, sizeVarp, arrVarp, arrRefp);
             AstCMethodHard* const callp
                 = new AstCMethodHard{fl, buildMemberRefExprp(arrRefp, arrVarp),
                                      VCMethod::DYN_RESIZE, buildMemberRefExprp(arrRefp, sizeVarp)};
@@ -4636,12 +4656,15 @@ public:
                 || nodep->method() == VCMethod::DYN_SIZE)) {
             AstClass* const classp = VN_AS(modp, Class);
             if (nodep->method() == VCMethod::DYN_SIZE && SmtUtil::isHandleChain(nodep->fromp())) {
+                getCreateSetupTaskp(classp, constrp)
+                    ->addStmtsp(wrapIfConstraintMode(classp, constrp,
+                                                     newSetSizeNamedp(nodep->fromp(), true)));
                 AstConstraintExpr* rangep = nullptr;
                 if (AstNodeStmt* const resizep
                     = lowerHandleSizep(nodep, m_handleSizeRefs[classp], rangep)) {
                     getCreateResizerTaskp(classp, constrp)->addStmtsp(resizep);
-                    constrp->addItemsp(rangep);
                 }
+                constrp->addItemsp(rangep);
                 return;
             }
             AstVarRef* const queueVarRefp = VN_CAST(nodep->fromp(), VarRef);
@@ -4672,7 +4695,7 @@ public:
                     m_namedSizeArrays[classp].insert(queueVarp);
                     getCreateSetupTaskp(classp, constrp)
                         ->addStmtsp(wrapIfConstraintMode(classp, constrp,
-                                                         newSetSizeNamedp(fl, queueVarp, true)));
+                                                         newSetSizeNamedp(queueVarRefp, true)));
                 }
             }
             AstVarRef* const sizeVarRefp = new AstVarRef{fl, VN_AS(sizeVarp->user2p(), NodeModule),
@@ -4971,9 +4994,9 @@ public:
                     AstConstraintExpr* rangep = nullptr;
                     if (AstNodeStmt* const resizep
                         = lowerHandleSizep(methodp, handleSizeRefs, rangep)) {
-                        capturedTreep->addNext(rangep);
                         resizeStmtsp = AstNode::addNext(resizeStmtsp, resizep);
                     }
+                    capturedTreep->addNext(rangep);
                     continue;
                 }
                 FileLine* const fl = methodp->fileline();
@@ -5001,9 +5024,9 @@ public:
                         resizedsp = AstNode::addNext(resizedsp, newSetResizingp(rootExprp, false));
                         // Its size is solved, so the class's setup does not pin it
                         resizingsp
-                            = AstNode::addNext(resizingsp, newSetSizeNamedp(fl, arrVarp, true));
+                            = AstNode::addNext(resizingsp, newSetSizeNamedp(rootExprp, true));
                         resizedsp
-                            = AstNode::addNext(resizedsp, newSetSizeNamedp(fl, arrVarp, false));
+                            = AstNode::addNext(resizedsp, newSetSizeNamedp(rootExprp, false));
                     }
                 }
                 AstNodeExpr* const sizeNodeExprp = buildMemberRefExprp(rootExprp, sizeVarp);
@@ -5015,9 +5038,11 @@ public:
             for (const auto& nameRef : handleSizeRefs) {
                 resizingsp = AstNode::addNext(resizingsp, newSetResizingp(nameRef.second, true));
                 resizedsp = AstNode::addNext(resizedsp, newSetResizingp(nameRef.second, false));
+                resizingsp = AstNode::addNext(resizingsp, newSetSizeNamedp(nameRef.second, true));
+                resizedsp = AstNode::addNext(resizedsp, newSetSizeNamedp(nameRef.second, false));
             }
             // The class's constraints leave out the reductions of these arrays in the solve
-            // of their sizes
+            // of their sizes, and its setup does not pin the sizes
             if (resizingsp) classSetupp->addHereThisAsNext(resizingsp);
         }
 
