@@ -543,16 +543,22 @@ class ConstraintExprVisitor final : public VNVisitor {
         bitRefp->dtypeFrom(bitVarp);
         return new AstLogNot{fl, bitRefp};
     }
-    // A reduction is expanded over the array's current elements, so holds only where the array
-    // is not resized after this solve: where the solved size is the current one, a condition
-    // true once the array is resized to it, and false where sizes are solved, which the
-    // reduction must not constrain
+    // A reduction, or a random index into an array of structs, is expanded over the array's
+    // current elements, so holds only where the array is not resized after this solve: where
+    // the solved size is the current one, a condition true once the array is resized to it, and
+    // false where sizes are solved, which the expansion must not constrain
     AstNodeExpr* newCurrentSizeCondp(AstNodeExpr* const exprp) {
         AstNodeExpr* condp = nullptr;
         std::set<std::string> arrays;  // Paths of the arrays conditioned on
-        exprp->foreach([&](AstCMethodHard* const methodp) {
-            if (!isReduction(methodp) || !methodp->fromp()->user1()) return;
-            AstNodeExpr* const arrp = methodp->fromp();
+        exprp->foreach([&](AstNodeExpr* const nodep) {
+            AstNodeExpr* arrp = nullptr;
+            if (const AstCMethodHard* const methodp = VN_CAST(nodep, CMethodHard)) {
+                if (isReduction(methodp)) arrp = methodp->fromp();
+            } else {
+                const std::vector<AstNodeSel*> selps = randIndexesIntoStructs(nodep);
+                if (!selps.empty()) arrp = selps.back()->fromp();
+            }
+            if (!arrp || !arrp->user1()) return;
             const AstMemberRef* const arrRefp = VN_CAST(arrp, MemberRef);
             if (!VN_IS(arrp, VarRef) && !SmtUtil::isHandleChain(arrp)) return;
             if (!arrays.insert(arrRefp ? SmtUtil::buildMemberPath(arrRefp) : arrp->name())
@@ -563,7 +569,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             if (!termp) termp = newNotResizingp(arrp);
             if (!termp) return;
             if (condp) {
-                condp = new AstLogAnd{methodp->fileline(), condp, termp};
+                condp = new AstLogAnd{nodep->fileline(), condp, termp};
                 condp->user1(true);
             } else {
                 condp = termp;
@@ -1445,6 +1451,7 @@ class ConstraintExprVisitor final : public VNVisitor {
     // Element of a dynamic array or queue, counted from the front
     void visitElementSel(AstNodeSel* nodep) {
         if (editFormat(nodep)) return;
+        if (lowerRandIndexIntoStruct(nodep)) return;
         FileLine* const fl = nodep->fileline();
 
         addStringNamePart(nodep->bitp(), "%x");
@@ -2101,8 +2108,103 @@ class ConstraintExprVisitor final : public VNVisitor {
 
         editSMT(nodep, nodep->fromp(), lsbp, msbp);
     }
+    // True if 'exprp' reads a variable the solver sets (not just user1, which can be over-marked
+    // in sum/with expansion contexts). A std::randomize() with-clause argument carries no rand
+    // qualifier of its own but is still part of the solve.
+    static bool readsRandVar(const AstNodeExpr* const exprp) {
+        return exprp->exists([](const AstNodeVarRef* const vrefp) {
+            return vrefp->varp()->rand().isRandomizable() || vrefp->varp()->isStdRandomizeArg();
+        });
+    }
+    // In the chain of element selects and struct members ending at 'nodep', the selects whose
+    // index is random and whose element has a struct member selected, the one nearest the
+    // variable last. Each element of such an array is a separate solver variable, so the solver
+    // cannot index it.
+    static std::vector<AstNodeSel*> randIndexesIntoStructs(AstNodeExpr* nodep) {
+        std::vector<AstNodeSel*> selps;
+        bool memberAbove = false;
+        while (true) {
+            if (AstStructSel* const memberp = VN_CAST(nodep, StructSel)) {
+                memberAbove = true;
+                nodep = memberp->fromp();
+            } else if (AstNodeSel* const selp = VN_CAST(nodep, NodeSel)) {
+                if (memberAbove && readsRandVar(selp->bitp())) selps.push_back(selp);
+                nodep = selp->fromp();
+            } else {
+                return selps;
+            }
+        }
+    }
+    // Recompute the rand dependence of the chain from 'nodep' down to 'selp', whose index changed
+    static bool refreshChainUser1(AstNodeExpr* const nodep, const AstNodeSel* const selp) {
+        bool isRand;
+        if (const AstStructSel* const memberp = VN_CAST(nodep, StructSel)) {
+            isRand = refreshChainUser1(memberp->fromp(), selp);
+        } else {
+            const AstNodeSel* const elemp = VN_AS(nodep, NodeSel);
+            isRand = (elemp == selp ? elemp->fromp()->user1()
+                                    : refreshChainUser1(elemp->fromp(), selp))
+                     || elemp->bitp()->user1();
+        }
+        nodep->user1(isRand);
+        return isRand;
+    }
+    // Lower the integral end 'nodep' of a chain through a random index into an array of structs
+    // to the bitwise or over the array of each element's value when the index selects it, so
+    // zero when the index is out of bounds, as for a read (IEEE 1800-2023 7.4.6)
+    bool lowerRandIndexIntoStruct(AstNodeExpr* const nodep) {
+        if (!nodep->dtypep()->skipRefp()->isIntegralOrPacked()) return false;
+        const std::vector<AstNodeSel*> selps = randIndexesIntoStructs(nodep);
+        if (selps.empty()) return false;
+        if (selps.size() > 1) {
+            nodep->v3warn(E_UNSUPPORTED, "Unsupported: Constraint expression with more than one "
+                                         "random index into arrays of structures");
+        }
+        AstNodeSel* const selp = selps.back();
+        FileLine* const fl = nodep->fileline();
+        const AstNodeDType* const arrDtp = selp->fromp()->dtypep()->skipRefp();
+        const AstAssocArrayDType* const assocDtp = VN_CAST(arrDtp, AssocArrayDType);
+        AstNodeDType* const idxDtp = assocDtp ? assocDtp->keyDTypep() : nodep->findIntDType();
+        AstVar* const loopVarp = new AstVar{fl, VVarType::BLOCKTEMP, "__Vindex", idxDtp};
+        AstForeachHeader* const headerp
+            = new AstForeachHeader{fl, selp->fromp()->cloneTreePure(false), loopVarp};
+        // Unpacked array select indices are zero based, the loop variable is in the declared range
+        const AstUnpackArrayDType* const unpackDtp = VN_CAST(arrDtp, UnpackArrayDType);
+        const int lo = unpackDtp ? unpackDtp->declRange().lo() : 0;
+        const auto newElemIndexp = [&]() -> AstNodeExpr* {
+            AstNodeExpr* const refp = new AstVarRef{fl, loopVarp, VAccess::READ};
+            if (!lo) return refp;
+            AstNodeExpr* const subp = new AstSub{
+                fl, refp,
+                new AstConst{fl, AstConst::WidthedValue{}, 32, static_cast<uint32_t>(lo)}};
+            subp->dtypeSetInt();
+            return subp;
+        };
+        AstNodeExpr* const indexp = selp->bitp()->unlinkFrBack();
+        selp->bitp(newElemIndexp());
+        refreshChainUser1(nodep, selp);
+        VNRelinker handle;
+        nodep->unlinkFrBack(&handle);
+        AstNodeExpr* const randIndexp
+            = adjustWidth(fl, indexp, idxDtp->width(), idxDtp->numeric());
+        randIndexp->user1(true);
+        AstEq* const eqp = new AstEq{fl, randIndexp, newElemIndexp()};
+        eqp->user1(true);
+        const int width = nodep->width();
+        AstCond* const termp
+            = new AstCond{fl, eqp, nodep, new AstConst{fl, AstConst::WidthedValue{}, width, 0}};
+        termp->user1(true);
+        AstVar* const textVarp = newTextVarp(nodep);
+        AstStmtExpr* const appendp
+            = newTermAppendp(fl, textVarp, VN_AS(iterateSubtreeReturnEdits(termp), NodeExpr));
+        handle.relink(
+            newTextBuildp(fl, textVarp, "", new AstForeach{fl, headerp, appendp},
+                          newTextApplyp(fl, textVarp, "bvor", "#b" + std::string(width, '0'))));
+        return true;
+    }
     void visit(AstStructSel* nodep) override {
         if (editFormat(nodep)) return;
+        if (lowerRandIndexIntoStruct(nodep)) return;
         const bool outermost = !m_deferRandModeHoist;
         AstNodeExpr* const origp = outermost ? nodep->cloneTree(false) : nullptr;
         VL_RESTORER(m_structSel);
@@ -2258,16 +2360,8 @@ class ConstraintExprVisitor final : public VNVisitor {
         if (editFormat(nodep)) return;
         FileLine* const fl = nodep->fileline();
         VNRelinker handle;
-        // Check if index actually references a rand variable (not just user1,
-        // which can be over-marked in sum/with expansion contexts). A
-        // std::randomize() with-clause argument carries no rand qualifier of
-        // its own but is still part of the solve.
-        bool indexIsRand = false;
-        nodep->bitp()->foreach([&](const AstNodeVarRef* vrefp) {
-            if (vrefp->varp()->rand().isRandomizable() || vrefp->varp()->isStdRandomizeArg()) {
-                indexIsRand = true;
-            }
-        });
+        if (lowerRandIndexIntoStruct(nodep)) return;
+        const bool indexIsRand = readsRandVar(nodep->bitp());
         if (m_nestedAccessp) {
             AstNodeExpr* const bitp = nodep->bitp()->cloneTreePure(false);
             AstNodeExpr* const bitFormatp

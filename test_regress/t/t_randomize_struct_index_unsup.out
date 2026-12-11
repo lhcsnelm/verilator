@@ -1,0 +1,5 @@
+%Error-UNSUPPORTED: t/t_randomize_struct_index_unsup.v:13:27: Unsupported: Constraint expression with more than one random index into arrays of structures
+   13 |   constraint c {arr[i][j].tag == 4'h5;}
+      |                           ^~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to
