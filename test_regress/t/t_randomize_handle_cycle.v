@@ -66,6 +66,49 @@ class DerivedA;
   rand Derived d;
 endclass
 
+typedef class ArrB;
+
+class ArrA;
+  rand bit [6:0] x;
+  rand ArrB bs[3:1];
+  int pre_count;
+  function void pre_randomize;
+    pre_count++;
+  endfunction
+endclass
+
+class ArrB;
+  rand bit [6:0] y;
+  rand ArrA a;
+  int pre_count;
+  function void pre_randomize;
+    pre_count++;
+  endfunction
+endclass
+
+typedef class QueB;
+
+class QueA;
+  rand QueB bs[$];
+  int pre_count;
+  function void pre_randomize;
+    pre_count++;
+  endfunction
+endclass
+
+class QueB;
+  rand QueA objs[int];
+  int pre_count;
+  function void pre_randomize;
+    pre_count++;
+  endfunction
+endclass
+
+class Node;
+  rand bit [6:0] v;
+  rand Node kids[];
+endclass
+
 module t;
   // Test: two objects pointing to each other, randomized from either one
   task automatic test_pair;
@@ -144,11 +187,86 @@ module t;
     `checkd(z_changed, 1);
   endtask
 
+  // Test: handles in an array leading back
+  task automatic test_array;
+    ArrA a = new;
+    int ok;
+    int x_changed = 0;
+    int y_changed = 0;
+    bit [6:0] first_x;
+    bit [6:0] first_y;
+    foreach (a.bs[i]) begin
+      a.bs[i] = new;
+      a.bs[i].a = a;
+    end
+    first_x = a.x;
+    first_y = a.bs[2].y;
+    repeat (20) begin
+      ok = a.randomize();
+      `checkd(ok, 1);
+      if (a.x != first_x) x_changed = 1;
+      if (a.bs[2].y != first_y) y_changed = 1;
+    end
+    `checkd(x_changed, 1);
+    `checkd(y_changed, 1);
+    `checkd(a.pre_count, 20);
+    foreach (a.bs[i]) `checkd(a.bs[i].pre_count, 20);
+  endtask
+
+  // Test: a cycle only through arrays
+  task automatic test_arrays_only;
+    QueA a = new;
+    QueB b = new;
+    int ok;
+    a.bs.push_back(b);
+    b.objs[7] = a;
+    repeat (5) begin
+      ok = a.randomize();
+      `checkd(ok, 1);
+    end
+    `checkd(a.pre_count, 5);
+    `checkd(b.pre_count, 5);
+    ok = b.randomize();
+    `checkd(ok, 1);
+    `checkd(a.pre_count, 6);
+    `checkd(b.pre_count, 6);
+  endtask
+
+  // Test: a tree of objects of one class, with an object among its own children
+  task automatic test_tree;
+    Node n = new;
+    int ok;
+    int v_changed = 0;
+    int leaf_changed = 0;
+    bit [6:0] first_v;
+    bit [6:0] first_leaf;
+    ok = n.randomize();
+    `checkd(ok, 1);
+    n.kids = new[3];
+    n.kids[0] = n;
+    n.kids[1] = new;
+    n.kids[1].kids = new[1];
+    n.kids[1].kids[0] = new;
+    first_v = n.v;
+    first_leaf = n.kids[1].kids[0].v;
+    repeat (20) begin
+      ok = n.randomize();
+      `checkd(ok, 1);
+      if (n.v != first_v) v_changed = 1;
+      if (n.kids[1].kids[0].v != first_leaf) leaf_changed = 1;
+    end
+    `checkd(v_changed, 1);
+    `checkd(leaf_changed, 1);
+  endtask
+
   initial begin
     test_pair();
     test_inline();
     test_constraint();
     test_derived();
+    test_array();
+    test_arrays_only();
+    test_tree();
     $write("*-* All Finished *-*\n");
     $finish;
   end

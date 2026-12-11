@@ -1999,18 +1999,23 @@ class RandomizeVisitor final : public VNVisitor {
             AstMemberDType* const firstMemberp = unionDtp->membersp();
             return newRandStmtsp(fl, exprp, nullptr, outputVarp, offset, firstMemberp);
         } else if (const AstClassRefDType* const classRefDtp = VN_CAST(memberDtp, ClassRefDType)) {
+            AstClass* const classp = classRefDtp->classp();
+            // Define randomize() of the object's class first, so that a cycle of classes is found
+            if (classp->user1()) {
+                iterate(classp);
+                m_solverp->startClass(VN_AS(m_modp, Class));
+            }
             const std::string name = m_basicObjects ? BASIC_RANDOMIZE_FUNC_NAME : "randomize";
-            AstFunc* const memberFuncp
-                = V3Randomize::newRandomizeFunc(m_memberMap, classRefDtp->classp(), name);
+            AstFunc* const memberFuncp = V3Randomize::newRandomizeFunc(m_memberMap, classp, name);
+            // A cycle of rand class handles makes the randomize functions recursive
+            if (m_activeClasses.count(classp)) memberFuncp->recursive(true);
             AstMethodCall* const callp = new AstMethodCall{fl, exprp, name};
             callp->taskp(memberFuncp);
             callp->dtypeFrom(memberFuncp);
             AstAssign* const assignp = new AstAssign{
                 fl, new AstVarRef{fl, outputVarp, VAccess::WRITE},
                 new AstAnd{fl, new AstVarRef{fl, outputVarp, VAccess::READ}, callp}};
-            return new AstIf{
-                fl, new AstNeq{fl, exprp->cloneTree(false), new AstConst{fl, AstConst::Null{}}},
-                assignp};
+            return newVisitObjectIfp(fl, exprp->cloneTree(false), assignp);
         } else if (AstDynArrayDType* const dynarrayDtp = VN_CAST(memberDtp, DynArrayDType)) {
             return createArrayForeachLoop(fl, dynarrayDtp, exprp, outputVarp);
         } else if (AstQueueDType* const queueDtp = VN_CAST(memberDtp, QueueDType)) {
