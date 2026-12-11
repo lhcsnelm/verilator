@@ -141,6 +141,31 @@ module t;
     `checkh(o.m_in.m_arr[1], 4'h4);
   end
 
+  typedef struct {
+    logic [6:0] m_narrow = 7'h3x;
+    logic [32:0] m_quad = 33'hx_1234_567z;
+    logic [64:0] m_wide = 65'h1_2345_6789_abcd_efxz;
+    logic [3:0] m_arr[2] = '{4'b1x0z, 4'h5};
+    bit [3:0] m_bit = 4'bz01x;
+  } x_t;
+  class XCls;
+    x_t m_x;
+  endclass
+
+  initial begin
+    // X and Z bits of initial values become 0
+    x_t x;
+    XCls c;
+    c = new;
+    `checkh(x.m_narrow, 7'h30);
+    `checkh(x.m_quad, 33'h0_1234_5670);
+    `checkh(x.m_wide, 65'h1_2345_6789_abcd_ef00);
+    `checkh(x.m_arr[0], 4'b1000);
+    `checkh(x.m_arr[1], 4'h5);
+    `checkh(x.m_bit, 4'b0010);
+    `checkh(c.m_x.m_wide, 65'h1_2345_6789_abcd_ef00);
+  end
+
   initial begin
     $display("%p", s);
     `checkh(s.m_lo, 4'h5);

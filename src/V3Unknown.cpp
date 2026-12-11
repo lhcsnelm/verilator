@@ -220,6 +220,14 @@ class UnknownVisitor final : public VNVisitor {
         m_constXCvt = false;  // Avoid losing the X's in casex
         iterateChildren(nodep);
     }
+    void visit(AstMemberDType* nodep) override {
+        // An initial value is two-state, and being in a type not a module cannot use a __Vxrand
+        VL_RESTORER(m_constXCvt);
+        VL_RESTORER(m_allowXUnique);
+        m_constXCvt = true;
+        m_allowXUnique = false;
+        iterateChildren(nodep);
+    }
     void visit(AstVar* nodep) override {
         VL_RESTORER(m_allowXUnique);
         if (nodep->isParam() || nodep->constPoolEntry()) m_allowXUnique = false;
